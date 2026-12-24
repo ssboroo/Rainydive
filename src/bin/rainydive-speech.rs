@@ -18,7 +18,10 @@ fn serve() -> rainydive::Result<()> {
         let mut buf=vec![0u8;n*4];
         input.read_exact(&mut buf)?;
         let samples:Vec<f32>=buf.chunks_exact(4).map(|x|f32::from_le_bytes([x[0],x[1],x[2],x[3]])).collect();
-        let mut p=FullParams::new(SamplingStrategy::Greedy{best_of:1});
+        let fast=std::env::var_os("RAINY_FAST").as_deref()==Some(std::ffi::OsStr::new("1"));
+        let mut p=FullParams::new(if fast {SamplingStrategy::Greedy{best_of:1}}
+            else {SamplingStrategy::BeamSearch{beam_size:3,patience:-1.0}});
+        p.set_initial_prompt("Монгол хэлээр ярьж байна. Өнөөдөр компьютерын дэлгэц дээр өөр өөр цонх, файл, хавтас харагдана.");
         p.set_language(Some("mn"));
         p.set_translate(false);
         p.set_no_context(true);

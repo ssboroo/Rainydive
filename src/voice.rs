@@ -50,18 +50,67 @@ impl Mic {
     }
 }
 
+// Keep the same channel through a callback, even on opposite-phase stereo.
+fn strongest<T:Copy>(data:&[T], energy:&mut [f32], convert:fn(T)->f32, active:usize)->usize {
+    if energy.len()==1 {return 0;}
+    energy.fill(0.);
+    for frame in data.chunks_exact(energy.len()) {
+        for (e,x) in energy.iter_mut().zip(frame) {
+            let v=convert(*x);
+            if v.is_finite(){*e+=v*v;}
+        }
+    }
+    let mut best=active;
+    for i in 0..energy.len() {
+        if energy[i]>energy[best] {best=i;}
+    }
+    if energy[best]>1.6*energy[active] {best} else {active}
+}
+
+// Remove DC and band-limit before decimation. Carry history across callbacks.
+struct Front {
+    taps:Vec<f32>, history:Vec<f32>, pos:usize, dc:f32, alpha:f32
+}
+impl Front {
+    fn new(rate:u64)->Self {
+        let mut taps=vec![1.];
+        if rate>16000 {
+            let half=(rate/1500).clamp(12,128) as i32;
+            let f=7000./rate as f32;
+            let pi=std::f32::consts::PI;
+            taps=(-half..=half).map(|i|{
+                let x=pi*i as f32;
+                if i==0 {2.*f} else {(2.*f*x).sin()/x*(0.5+0.5*(x/half as f32).cos())}
+            }).collect();
+            let sum=taps.iter().sum::<f32>();
+            for t in &mut taps {*t/=sum;}
+        }
+        Self{history:vec![0.;taps.len()],taps,pos:0,dc:0.,alpha:1.-(-314.16/rate as f32).exp()}
+    }
+    fn push(&mut self,v:f32){
+        self.dc+=self.alpha*(v-self.dc);
+        self.history[self.pos]=v-self.dc;
+        self.pos=(self.pos+1)%self.history.len();
+    }
+    fn read(&self)->f32 {
+        let (a,b)=self.history.split_at(self.pos);
+        b.iter().chain(a).zip(&self.taps).map(|(x,t)|x*t).sum()
+    }
+}
+
 fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::StreamConfig,
     send: SyncSender<Vec<f32>>, convert: fn(T) -> f32, stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>, meter:Arc<Meter>) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let channels = cfg.channels as usize;
+    let mut energy=vec![0.;channels];
+    let mut active=0;
     dev.build_input_stream(cfg, move |samples: &[T], _| {
         if stop.load(Ordering::Acquire) { return; }
         let mut peak = 0.0f32;
+        active=strongest(samples,&mut energy,convert,active);
         let mono:Vec<f32> = samples.chunks_exact(channels).map(|frame| {
-            let mut sample=0.0f32;
-            for v in frame.iter().copied().map(convert) {
-                if v.is_finite() && v.abs()>sample.abs() {sample=v;}
-            }
+            let raw=convert(frame[active]);
+            let sample=if raw.is_finite(){raw.clamp(-1.,1.)}else{0.};
             peak=peak.max(sample.abs());
             sample
         }).collect();
@@ -70,7 +119,7 @@ fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::Stre
     }, move |_| failed.store(true, Ordering::Release), None)
 }
 
-// Fixed 20 ms frames, 200 ms lookback, 700 ms trailing silence.
+// Fixed 20 ms frames, 320 ms lookback, 700 ms trailing silence.
 #[derive(Default)]
 struct Gate { floor: f32, level: f32, audio: Vec<f32>, voiced: usize, quiet: usize }
 impl Gate {
@@ -81,16 +130,20 @@ impl Gate {
         if self.voiced == 0 {
             self.floor += (rms.min(0.025) - self.floor) * 0.025;
         }
-        let threshold = (self.floor * 2.8).clamp(0.004, 0.045);
+        let threshold = if self.voiced >= 3 {
+            (self.floor * 1.75).clamp(0.0016,0.032)
+        } else {
+            (self.floor * 2.8).clamp(0.0028,0.045)
+        };
         if rms > threshold { self.voiced += 1; self.quiet = 0; }
         else { self.quiet += 1; }
-        if self.voiced == 0 && self.audio.len() > 3200 {
+        if self.voiced == 0 && self.audio.len() > 5120 {
             self.audio.drain(..320);
         }
-        if self.quiet >= 35 || self.audio.len() >= 160_000 {
+        if (self.voiced > 0 && self.quiet >= 35) || self.audio.len() >= 160_000 {
             let old = std::mem::take(self);
             self.floor = old.floor;
-            if old.voiced >= 9 && old.quiet >= 35 { return Some(old.audio); }
+            if old.voiced >= 7 && old.quiet >= 35 { return Some(old.audio); }
         }
         None
     }
@@ -118,6 +171,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
     let mut gate = Gate::default();
     let mut manual:Option<Vec<f32>>=None;
     let mut frame = Vec::with_capacity(320);
+    let mut front=Front::new(rate);
     let mut phase = 0u64;
     stream.play().map_err(|e|format!("Микрофон эхэлсэнгүй. Windows зөвшөөрлөө шалгана уу. {e}"))?;
     if input_only {
@@ -146,10 +200,11 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
             Err(_) => return Err("Микрофон салсан байна.".into()),
         };
         'chunk: for sample in chunk {
+            front.push(sample);
             phase += 16000;
             while phase >= rate {
                 phase -= rate;
-                frame.push(sample);
+                frame.push(front.read());
                 if frame.len() < 320 { continue; }
                 if meter.record.swap(false,Ordering::AcqRel) {
                     gate=Gate::default();
@@ -292,4 +347,29 @@ fn meter_separates_missing_silent_and_quiet() {
     m.push(0.00001);
     assert_eq!(m.read(),Some(0.0001));
     assert_eq!(m.read(),None);
+}
+
+#[test]
+fn keep_soft_endings_and_lookback_across_idle_boundary(){
+    let mut g=Gate::default();
+    for _ in 0..71 {assert!(g.feed(&[0.0003;320]).is_none());}
+    for _ in 0..7 {assert!(g.feed(&[0.0035;320]).is_none());}
+    for _ in 0..15 {assert!(g.feed(&[0.002;320]).is_none());}
+    for _ in 0..34 {assert!(g.feed(&[0.;320]).is_none());}
+    assert_eq!(g.feed(&[0.;320]).unwrap().len(),(16+7+15+35)*320);
+}
+
+#[test]
+fn input_conditioning(){
+    assert_eq!(strongest(&[0.,0.8,0.1,-0.7],&mut [0.;2],|v:f32|v,0),1);
+    for rate in [16000,44100,48000,96000] {
+        let mut f=Front::new(rate);
+        assert!((f.taps.iter().sum::<f32>()-1.).abs()<0.0001);
+        if rate>16000 {
+            let ripple:f32=f.taps.chunks(2).map(|x|x[0]-x.get(1).copied().unwrap_or_default()).sum();
+            assert!(ripple.abs()<0.01);
+        }
+        for _ in 0..6000 {f.push(0.2);}
+        assert!(f.read().abs()<0.0001);
+    }
 }
