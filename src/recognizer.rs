@@ -1,7 +1,9 @@
 use std::{io::{Read,Write},process::{Child,Command,Stdio}};
 use rainydive::Result;
 
-pub struct Recognizer(Child);
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+pub struct Recognizer(Child,Receiver<String>);
 impl Drop for Recognizer {
     fn drop(&mut self) {
         let _=self.0.kill();
@@ -16,12 +18,25 @@ impl Recognizer {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let mut child=Self(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-            .map_err(|e|format!("rainydive-speech ажилласангүй. ZIP-ийг бүрэн задлаарай. {e}"))?);
-        let mut greeting=[0u8;4];
-        child.0.stdout.as_mut().ok_or("No pipe")?.read_exact(&mut greeting)
-            .map_err(|_|"Ярианы загвар ачаалсангүй. Загвар болон төхөөрөмжийн нийцлийг шалгана уу.")?;
-        if greeting!=*b"RD01" {return Err("Ярианы хөдөлгүүрийн хувилбар зөрлөө.".into());}
+        let mut process=cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+            .map_err(|e|format!("rainydive-speech ажилласангүй. ZIP-ийг бүрэн задлаарай. {e}"))?;
+        let mut output=process.stdout.take().ok_or("No pipe")?;
+        let (tx,rx)=mpsc::channel();
+        let child=Self(process,rx);
+        std::thread::Builder::new().name("speech-replies".into()).spawn(move || {
+            let mut size=[0u8;4];
+            if output.read_exact(&mut size).is_err() || size!=*b"RD01" {return;}
+            if tx.send(String::new()).is_err() {return;}
+            while output.read_exact(&mut size).is_ok() {
+                let n=u32::from_le_bytes(size) as usize;
+                if n>65536 {break;}
+                let mut buf=vec![0;n];
+                if output.read_exact(&mut buf).is_err(){break;}
+                let Ok(text)=String::from_utf8(buf) else {break};
+                if tx.send(text).is_err(){break;}
+            }
+        })?;
+        child.1.recv_timeout(Duration::from_secs(90)).map_err(|_|"Ярианы хөдөлгүүр ачаалагдсангүй. Загварын файлаа шалгана уу.")?;
         Ok(child)
     }
     pub fn decode(&mut self,audio:&[f32])->Result<String>{
@@ -30,13 +45,6 @@ impl Recognizer {
         let bytes:Vec<_>=audio.iter().flat_map(|v|v.to_le_bytes()).collect();
         input.write_all(&bytes)?;
         input.flush()?;
-        let output=self.0.stdout.as_mut().ok_or("No output pipe")?;
-        let mut size=[0u8;4];
-        output.read_exact(&mut size)?;
-        let n=u32::from_le_bytes(size) as usize;
-        if n>65536 {return Err("Invalid response".into());}
-        let mut buf=vec![0;n];
-        output.read_exact(&mut buf)?;
-        Ok(String::from_utf8(buf)?)
+        Ok(self.1.recv_timeout(Duration::from_secs(180))?)
     }
 }

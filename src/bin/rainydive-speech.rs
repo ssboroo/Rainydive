@@ -22,6 +22,13 @@ fn serve() -> rainydive::Result<()> {
         p.set_language(Some("mn"));
         p.set_translate(false);
         p.set_no_context(true);
+        // 50 encoder frames per second plus a one-second margin.
+        let frames=(n.div_ceil(320)+50).next_multiple_of(32).clamp(160,640);
+        p.set_audio_ctx(frames as i32);
+        p.set_single_segment(true);
+        p.set_no_timestamps(true);
+        p.set_temperature_inc(0.);
+        p.set_max_tokens(if n<=64000 {64} else {160});
         p.set_print_progress(false);
         p.set_print_realtime(false);
         p.set_print_special(false);

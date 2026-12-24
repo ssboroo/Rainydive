@@ -175,6 +175,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                         for x in &mut audio { *x *= gain; }
                     }
                     emit(Event::Status("Яриа таньж байна…"));
+                    let begin=std::time::Instant::now();
                     let text=match engine.decode(&audio) {
                         Ok(text)=>text,
                         Err(_) => {
@@ -189,7 +190,9 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                     };
                     if stop.load(Ordering::Acquire){return Ok(());}
                     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
-                    if !text.trim().is_empty() {
+                    if begin.elapsed()>Duration::from_secs(30) {
+                        emit(Event::Status("Танилт удааширсан тул цуцаллаа"));
+                    } else if !text.trim().is_empty() {
                         emit(Event::Words(text.trim().to_owned()));
                         emit(Event::Status("Сонсож байна"));
                     } else {emit(Event::Status("Үг танигдсангүй · Дахин хэлнэ үү"));}
