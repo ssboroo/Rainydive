@@ -168,3 +168,16 @@ fn wake_prefix() {
     assert_eq!(wake("Рэйнигийн команд"), None);
     assert_eq!(wake("би рэйни гэж хэлсэн"), None);
 }
+
+pub fn negative(text: &str) -> bool {
+    text.to_lowercase().split(|c:char| !c.is_alphanumeric()).any(|word|
+        matches!(word, "бүү" | "битгий" | "боль" | "цуцал" | "зогс" | "үгүй" | "хэрэггүй")
+        || word.ends_with("гүй"))
+}
+
+#[test]
+fn negative_confirmation() {
+    assert!(negative("Үгүй, битгий дар!"));
+    assert!(negative("Гүйцэтгэхгүй"));
+    assert!(!negative("Тийм, гүйцэтгэ."));
+}

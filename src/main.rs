@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod voice;
 mod window;
+mod control;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
@@ -11,10 +12,14 @@ const BLUE: Color32 = Color32::from_rgb(43, 83, 222);
 const INK: Color32 = Color32::from_rgb(22, 33, 63);
 const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
-enum Plan { App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
+enum Plan { Control(control::Target), App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
 type Reply = (String, Option<Plan>);
 
 fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
+    if let Some(action) = control::parse(&input) {
+        let target = control::select(action, &input)?;
+        return Ok((target.label.clone(), Some(Plan::Control(target))));
+    }
     if let Some(change) = window::parse(&input) {
         let target = window::select(change)?;
         return Ok((target.label.clone(), Some(Plan::Window(target))));
@@ -48,6 +53,7 @@ fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
 
 fn execute(plan: Plan) -> rainydive::Result<Reply> {
     let (task, dir, files) = match plan {
+        Plan::Control(target) => return Ok((control::apply(target)?, None)),
         Plan::Window(target) => return Ok((window::apply(target)?, None)),
         Plan::App { task, dir, files } => (task, dir, files),
     };
@@ -100,6 +106,12 @@ impl Dive {
             return;
         }
         let waiting = self.awake_until.take().is_some_and(|end| Instant::now() < end);
+        if self.pending.is_some() && voice::negative(&words) {
+            self.pending = None;
+            self.deadline = None;
+            self.message = "Үйлдлийг цуцаллаа.".into();
+            return;
+        }
         if self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
             !(control == Speech::Confirm && self.deadline.is_some()) { return; }
         if control == Speech::Cancel {
