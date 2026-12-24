@@ -4,6 +4,7 @@ use rainydive::Result;
 pub enum Action {
     Move(i32, i32),
     Click(bool),
+    GridClick(bool,i32,i32),
     Wheel(i32),
     Key(u16),
     Dictate,
@@ -71,7 +72,9 @@ mod native {
         let mut pid = 0;
         let mut point = None;
         unsafe {
-            let window = GetForegroundWindow();
+            let window = if let Action::GridClick(_,x,y) = action {
+                GetAncestor(WindowFromPoint(POINT{x,y}), GA_ROOT)
+            } else { GetForegroundWindow() };
             if window.is_null() { return Err("Идэвхтэй цонх алга.".into()); }
             let thread = GetWindowThreadProcessId(window, &mut pid);
             if thread == 0 || pid == std::process::id() {
@@ -97,6 +100,9 @@ mod native {
             } else {
                 let mut p = POINT { x:0, y:0 };
                 if GetCursorPos(&mut p) == 0 { return Err("Заагч олдсонгүй.".into()); }
+                if let Action::GridClick(_,x,y) = action {
+                    if (p.x,p.y) != (x,y) { return Err("Заагч хөдөлсөн тул цуцаллаа.".into()); }
+                }
                 point = Some((p.x,p.y));
                 let under = WindowFromPoint(p);
                 if !matches!(action, Action::Move(..)) && GetAncestor(under, GA_ROOT) != window {
@@ -168,7 +174,7 @@ mod native {
                     events[0].Anonymous.mi.mouseData = delta as u32;
                     1
                 }
-                Action::Click(right) => {
+                Action::Click(right) | Action::GridClick(right,_,_) => {
                     let (down,up) = if right { (MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_RIGHTUP) }
                                     else { (MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_LEFTUP) };
                     events[0].r#type = INPUT_MOUSE;

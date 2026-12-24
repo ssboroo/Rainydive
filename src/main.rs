@@ -4,6 +4,7 @@ mod window;
 mod control;
 mod dictation;
 mod handsfree;
+mod grid;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
@@ -77,6 +78,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    grid: Option<grid::Grid>, grid_until: Option<Instant>,
     direct: bool, paused: bool,
     wake_only: bool, awake_until: Option<Instant>,
     mic: Option<Mic>, mic_status: String, deadline: Option<Instant>,
@@ -86,13 +88,53 @@ struct Dive {
 }
 
 impl Dive {
+    fn grid_command(&mut self, ctx: &Context, words: &str) -> rainydive::Result<()> {
+        use grid::Choice;
+        let choice = grid::parse(words);
+        if choice == Some(Choice::Start) {
+            self.reset_prompt();
+            self.grid = Some(grid::Grid::start()?);
+        } else if let Some(active) = self.grid.as_mut() {
+            match choice {
+                Some(Choice::Cells(path)) => active.navigate(Some(path))?,
+                Some(Choice::Back) => active.navigate(None)?,
+                Some(Choice::Move) | Some(Choice::Click(_)) => {
+                    let (x,y) = self.grid.take().unwrap().place()?;
+                    self.grid_until = None;
+                    if let Some(Choice::Click(right)) = choice {
+                        let label = format!("{} ({x}, {y})", if right {"Баруун товч"} else {"Товших"});
+                        let target = control::select(control::Action::GridClick(right,x,y), &label)?;
+                        self.message = target.label.clone();
+                        self.pending = Some(Plan::Control(target));
+                        self.deadline = Some(Instant::now()+Duration::from_secs(30));
+                        ctx.request_repaint_after(Duration::from_secs(30));
+                    } else { self.message = format!("Заагч ({x}, {y})"); }
+                    return Ok(());
+                }
+                Some(Choice::Cancel) => {
+                    self.reset_prompt();
+                    self.message = "Торыг хаалаа.".into();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.message = "1–9 · Буц · Энд оч · Энд дар · Цуцал".into();
+        self.grid_until = Some(Instant::now()+Duration::from_secs(45));
+        ctx.request_repaint_after(Duration::from_secs(45));
+        Ok(())
+    }
+
     fn reset_prompt(&mut self) {
+        self.grid = None;
+        self.grid_until = None;
         self.pending = None;
         self.deadline = None;
         self.awake_until = None;
     }
 
     fn toggle_mic(&mut self, ctx: &Context) {
+        self.reset_prompt();
         self.paused = false;
         self.awake_until = None;
         self.pending = None;
@@ -142,8 +184,15 @@ impl Dive {
             self.message = "Үйлдлийг цуцаллаа.".into();
             return;
         }
-        if self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
+        if self.grid.is_none() && self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
             !(control == Speech::Confirm && self.deadline.is_some()) { return; }
+        if self.grid.is_some() || grid::parse(&words) == Some(grid::Choice::Start) {
+            if let Err(e) = self.grid_command(ctx, &words) {
+                self.reset_prompt();
+                self.message = e.to_string();
+            }
+            return;
+        }
         if let Some(mode) = mode {
             self.reset_prompt();
             match mode {
@@ -199,6 +248,7 @@ impl Dive {
                         Ok(VoiceEvent::Error(e)) => e,
                         _ => "Микрофон зогслоо.".into(),
                     };
+                    self.reset_prompt();
                     self.mic = None;
                     self.pending = None;
                     self.deadline = None;
@@ -211,6 +261,7 @@ impl Dive {
         let (tx, rx) = mpsc::channel();
         self.deadline = None;
         self.awake_until = None;
+        self.reset_prompt();
         self.worker = Some(rx);
         self.pending = None;
         self.message = "Ажиллаж байна…".into();
@@ -237,6 +288,10 @@ impl eframe::App for Dive {
             self.awake_until = None;
             self.message.clear();
         }
+        if self.grid_until.is_some_and(|end| Instant::now() >= end) {
+            self.reset_prompt();
+            self.message = "Тор хаагдлаа.".into();
+        }
         self.poll_voice(ctx);
         if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.message, self.pending) = reply;
@@ -260,6 +315,7 @@ impl eframe::App for Dive {
         if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.pending = None;
             self.awake_until = None;
+            self.reset_prompt();
             self.input.clear();
             self.message.clear();
             self.focus = true;
