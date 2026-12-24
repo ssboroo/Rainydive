@@ -429,11 +429,14 @@ impl eframe::App for Dive {
 }
 
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().any(|a| a == "--check-model") {
+        std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
+    }
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size([610.,490.]).with_min_inner_size([470.,470.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive", options, Box::new(|cc| {
+    eframe::run_native("Rainydive · 0.11 Beta", options, Box::new(|cc| {
         cc.egui_ctx.set_visuals(Visuals::light());
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {

@@ -182,3 +182,16 @@ fn negative_confirmation() {
     assert!(negative("Гүйцэтгэхгүй"));
     assert!(!negative("Тийм, гүйцэтгэ."));
 }
+
+// Release check loads the bundled model without opening an audio device.
+pub fn check_model() -> rainydive::Result<()> {
+    let path = std::env::current_exe()?.with_file_name("ggml-small.bin");
+    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
+    let mut state = model.create_state()?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_language(Some("mn"));
+    params.set_translate(false);
+    params.set_n_threads(2);
+    state.full(params, &vec![0.0f32; 32000])?;
+    Ok(())
+}

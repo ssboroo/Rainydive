@@ -1,20 +1,64 @@
 name: Windows checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - run: cargo test
-      - run: cargo build --release
-      - run: Copy-Item Install-Voice.ps1,Start-Voice.cmd target/release/
+      - run: cargo build --locked --release
+      - name: Package and check the release executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist,empty | Out-Null
+          Copy-Item target/release/rainydive.exe,target/release/rainydive-cli.exe,Install-Voice.ps1,Start-Voice.cmd,BETA.md,README.md,Cargo.lock dist/
+          $env:RAINY_DIR = (Resolve-Path empty).Path
+          [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $answer = "PDF харуул" | .\dist\rainydive-cli.exe
+          if ($LASTEXITCODE -ne 0 -or ($answer -join ' ') -notmatch 'Нийт 0 файл') { throw "CLI check failed $answer" }
+          Invoke-WebRequest https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/LICENSE -OutFile dist/WHISPER-CPP-LICENSE.txt
+          Compress-Archive dist/* Rainydive-Lite.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Rainydive-Windows-x64
+          path: dist/*
+      - name: Verify offline model and package
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://raw.githubusercontent.com/openai/whisper/main/LICENSE -OutFile dist/WHISPER-LICENSE.txt
+          & ./dist/Install-Voice.ps1
+          $proc = Start-Process -FilePath ./dist/rainydive.exe -ArgumentList '--check-model' -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "Whisper check failed: $($proc.ExitCode)" }
+          Compress-Archive dist/* Rainydive-Offline.zip -CompressionLevel Fastest
+          Get-FileHash Rainydive-*.zip | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('Rainydive-Offline.zip') != ''
+        with:
+          name: beta-bundles
           path: |
-            target/release/rainydive*.exe
-            target/release/Install-Voice.ps1
-            target/release/Start-Voice.cmd
+            Rainydive-*.zip
+            SHA256SUMS.txt
+            BETA.md
+  publish:
+    needs: windows
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beta-bundles
+      - name: Publish Windows prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create v0.11.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.11 Beta · Windows x64" --notes-file BETA.md
