@@ -104,6 +104,46 @@ impl Dive {
         if resp.on_hover_text("Микрофон асаах / унтраах · F8").clicked() { self.toggle_mic(ctx); }
     }
 
+    fn input_panel(&mut self,ui:&mut Ui,ctx:&Context) {
+        let old=self.selected_device.clone();
+        let name=if old.is_empty() {"Windows үндсэн оролт"} else {old.as_str()};
+        egui::ComboBox::from_id_salt("mic_source").width(ui.available_width().min(420.)).selected_text(name).show_ui(ui,|ui|{
+            ui.selectable_value(&mut self.selected_device,String::new(),"Windows үндсэн оролт");
+            for dev in &self.devices {ui.selectable_value(&mut self.selected_device,dev.clone(),dev);}
+        });
+        let changed=old!=self.selected_device;
+        if changed {
+            if let Some(file)=voice::choice_file() {
+                if let Some(parent)=file.parent() {let _=std::fs::create_dir_all(parent);}
+                if std::fs::write(file,&self.selected_device).is_err(){self.message="Сонголт хадгалагдсангүй.".into();}
+            }
+        }
+        let mut reconnect=false;
+        ui.horizontal_wrapped(|ui|{
+            if ui.button("Жагсаалт шинэчлэх").clicked(){self.devices=voice::devices();}
+            reconnect=ui.button("Дахин холбох").clicked();
+            for (name,uri) in [("Дууны тохиргоо","ms-settings:sound"),("Зөвшөөрөл","ms-settings:privacy-microphone")] {
+                if ui.button(name).clicked(){
+                    if let Some(root)=std::env::var_os("SystemRoot"){
+                        let _=std::process::Command::new(std::path::PathBuf::from(root).join("explorer.exe")).arg(uri).spawn();
+                    }
+                }
+            }
+        });
+        if reconnect || (changed && self.mic.is_some()) {
+            self.mic=None;
+            self.transcript.clear();
+            self.toggle_mic(ctx);
+        }
+        if self.mic.is_some() {
+            let label=if !self.last_audio.is_some_and(|t| t.elapsed()<Duration::from_secs(2)) {
+                "Оролтын өгөгдөл ирээгүй · Төхөөрөмжөө шалгана уу".to_string()
+            } else if !self.last_sound.is_some_and(|t|t.elapsed()<Duration::from_secs(2)) {
+                "Дохио 0 · Mute болон Input volume шалгана уу".to_string()
+            } else {format!("Оролтын түвшин  {:.0} dBFS",20.*self.peak.max(0.000001).log10())};
+            ui.add(egui::ProgressBar::new(self.level).text(label).desired_height(24.));
+        } else {ui.label(&self.mic_status);}
+    }
     pub fn render(&mut self,ctx:&Context) {
         if self.pending.is_some() || self.design.error {
             self.compact(ctx,false);
@@ -164,6 +204,7 @@ impl Dive {
                         }
                         ui.add_space(14.);
                         ui.label(format!("Микрофон  ·  {}",self.device));
+                        self.input_panel(ui,ctx);
                         ui.label("Яриаг төхөөрөмж дээр танина. Түр зогсооход микрофон асаалттай үлдэнэ. F8 дарж бүрэн унтраана.");
                         ui.label(if std::env::var("RAINY_AI").as_deref()==Ok("1") {"Танигдаагүй командын текст localhost руу очиж болно."}else{"Нэмэлт AI холболт идэвхгүй."});
                         ui.label(format!("Ажлын хавтас  ·  {}",self.folder.clone().unwrap_or_else(directory).display()));
@@ -196,7 +237,7 @@ impl Dive {
                     let title=if pending {"Баталгаажуулах"} else if busy {"Ажиллаж байна"} else if self.paused {"Түр зогссон"} else if self.mic.is_none() {"Микрофон унтарсан"} else {self.mic_status.as_str()};
                     ui.label(RichText::new(title).strong().size(29.));
                     if self.mic.is_none() && !self.mic_status.is_empty(){ui.label(&self.mic_status);}
-                    ui.label(RichText::new(if self.transcript.is_empty() {"«Тооны машинаа нээ» гэж хэлээрэй"}else{self.transcript.as_str()}).size(18.).color(muted));
+                    ui.label(RichText::new(if self.input_only {"Микрофондоо ярьж түвшинг шалгана уу"} else if self.transcript.is_empty() {"«Тооны машинаа нээ» гэж хэлээрэй"}else{self.transcript.as_str()}).size(18.).color(muted));
                     ui.add_space(10.);
                     ui.allocate_ui_with_layout(vec2(252.,68.),Layout::left_to_right(Align::Center),|ui|{
                         if ui.add_enabled(self.mic.is_some() && !self.mic_test,Button::new(if self.paused {"Үргэлжлүүл"}else{"Түр зогс"}).min_size(vec2(84.,34.))).clicked(){self.pause_voice();}
@@ -224,6 +265,8 @@ impl Dive {
                 }
                 if self.mic_test {
                     ui.heading("Микрофон шалгах");
+                    self.input_panel(ui,ctx);
+                    if self.input_only {ui.label("Зөвхөн дууны түвшин шалгана. Яриа танихын тулд Test-Microphone.cmd нээнэ.");return;}
                     ui.label("Энэ горимд команд гүйцэтгэхгүй.");
                     if !self.transcript.is_empty(){ui.label(intent::parse(&self.transcript,false).label());}
                     return;

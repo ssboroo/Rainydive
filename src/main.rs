@@ -80,6 +80,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 #[derive(Default)]
 struct Dive {
     design: design::Design,
+    input_only: bool, selected_device: String, devices: Vec<String>, last_audio: Option<Instant>, last_sound:Option<Instant>, peak:f32,
     mic_test: bool, level: f32, device: String, transcript: String,
     grid: Option<grid::Grid>, grid_until: Option<Instant>,
     direct: bool, paused: bool,
@@ -140,6 +141,7 @@ impl Dive {
         self.reset_prompt();
         self.paused = false;
         self.level = 0.;
+        self.last_audio=None; self.last_sound=None; self.peak=0.;
         self.design.levels.fill(0.);
         self.design.error=false;
         self.device.clear();
@@ -150,7 +152,7 @@ impl Dive {
             self.mic_status = "Микрофон унтарсан".into();
         } else {
             self.mic_status = "Ачаалж байна…".into();
-            self.mic = Some(Mic::start(ctx.clone()));
+            self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only));
         }
     }
 
@@ -254,13 +256,22 @@ impl Dive {
     }
 
     fn poll_voice(&mut self, ctx: &Context) {
+        if let Some(mic)=&self.mic {
+            ctx.request_repaint_after(Duration::from_millis(80));
+            if let Some(peak)=mic.meter.read() {
+                self.last_audio=Some(Instant::now());
+                if peak>0.00001 { self.last_sound=self.last_audio; }
+                self.peak=peak;
+                self.level=((peak.max(0.000001).log10()*20.+80.)/80.).clamp(0.,1.);
+                self.design.levels.rotate_right(1);
+                self.design.levels[0]=self.level;
+            } else if self.last_audio.is_some_and(|t|t.elapsed()>Duration::from_secs(1)) {
+                self.design.levels.fill(0.);
+                self.level=0.;
+            }
+        }
         while let Some(mic) = &self.mic {
             match mic.events.try_recv() {
-                Ok(VoiceEvent::Level(v)) => {
-                    self.level=v;
-                    self.design.levels.rotate_right(1);
-                    self.design.levels[0]=v;
-                },
                 Ok(VoiceEvent::Device(name)) => self.device = name,
                 Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
                 Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
@@ -385,7 +396,7 @@ fn main() -> eframe::Result<()> {
         viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([460.,500.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive · 0.12 Beta", options, Box::new(|cc| {
+    eframe::run_native("Rainydive · 0.12 Beta 2", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(ThemePreference::System);
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
@@ -395,7 +406,10 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut app = Dive { focus:true, ..Default::default() };
-        app.mic_test = std::env::args_os().any(|arg| arg == "--mic-test");
+        app.input_only=std::env::args_os().any(|arg|arg=="--input-test");
+        app.selected_device=voice::choice_file().and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
+        app.devices=voice::devices();
+        app.mic_test = app.input_only || std::env::args_os().any(|arg| arg == "--mic-test");
         app.direct = std::env::args_os().any(|arg| arg == "--hands-free");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
         if app.mic_test || app.direct || app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {

@@ -3,8 +3,30 @@ use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Syn
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 use eframe::egui::Context;
 
-pub enum Event { Device(String), Level(f32), Status(&'static str), Words(String), Error(String) }
+pub enum Event { Device(String), Status(&'static str), Words(String), Error(String) }
+#[derive(Default)]
+pub struct Meter {
+    peak: std::sync::atomic::AtomicU32,
+    frames: std::sync::atomic::AtomicU32,
+}
+impl Meter {
+    fn push(&self, peak:f32) {
+        self.peak.fetch_max(peak.abs().min(1.).to_bits(),Ordering::Relaxed);
+        self.frames.fetch_add(1,Ordering::Release);
+    }
+    pub fn read(&self) -> Option<f32> {
+        if self.frames.swap(0, Ordering::Acquire) == 0 { return None; }
+        Some(f32::from_bits(self.peak.swap(0,Ordering::Relaxed)))
+    }
+}
+pub fn devices() -> Vec<String> {
+    cpal::default_host().input_devices().map(|all| all.filter_map(|d|d.name().ok()).collect()).unwrap_or_default()
+}
+pub fn choice_file() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Rainydive").join("input.txt"))
+}
 pub struct Mic {
+    pub meter: Arc<Meter>,
     pub events: Receiver<Event>,
     stop: Arc<AtomicBool>,
 }
@@ -13,26 +35,36 @@ impl Drop for Mic {
 }
 
 impl Mic {
-    pub fn start(ctx: Context) -> Self {
+    pub fn start(ctx: Context, selected: String, input_only: bool) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let meter=Arc::new(Meter::default());
+        let output=meter.clone();
         let (send, events) = mpsc::channel();
         std::thread::spawn(move || {
             let emit = |event| { let _ = send.send(event); ctx.request_repaint(); };
-            if let Err(e) = listen(flag, &emit) { emit(Event::Error(e.to_string())); }
+            if let Err(e) = listen(flag, &emit, selected, output, input_only) { emit(Event::Error(e.to_string())); }
         });
-        Self { events, stop }
+        Self { events, stop, meter }
     }
 }
 
 fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::StreamConfig,
     send: SyncSender<Vec<f32>>, convert: fn(T) -> f32, stop: Arc<AtomicBool>,
-    failed: Arc<AtomicBool>) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    failed: Arc<AtomicBool>, meter:Arc<Meter>) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let channels = cfg.channels as usize;
     dev.build_input_stream(cfg, move |samples: &[T], _| {
         if stop.load(Ordering::Acquire) { return; }
-        let mono = samples.chunks_exact(channels).map(|frame|
-            frame.iter().copied().map(convert).sum::<f32>() / channels as f32).collect();
+        let mut peak = 0.0f32;
+        let mono:Vec<f32> = samples.chunks_exact(channels).map(|frame| {
+            let mut sample=0.0f32;
+            for v in frame.iter().copied().map(convert) {
+                if v.is_finite() && v.abs()>sample.abs() {sample=v;}
+            }
+            peak=peak.max(sample.abs());
+            sample
+        }).collect();
+        meter.push(peak);
         let _ = send.try_send(mono);
     }, move |_| failed.store(true, Ordering::Release), None)
 }
@@ -63,15 +95,11 @@ impl Gate {
     }
 }
 
-fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()> {
-    let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-small.bin"));
-    if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
-    emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
-    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
-    let mut state = model.create_state()?;
-    if stop.load(Ordering::Acquire) { return Ok(()); }
-    let device = cpal::default_host().default_input_device().ok_or("Микрофон олдсонгүй.")?;
+fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:Arc<Meter>, input_only:bool) -> rainydive::Result<()> {
+    let host=cpal::default_host();
+    let device = if selected.is_empty() { host.default_input_device() }
+        else { host.input_devices()?.find(|d| d.name().ok().as_ref()==Some(&selected)) }
+        .ok_or("Микрофон олдсонгүй. Жагсаалтаа шинэчлээд сонгоно уу.")?;
     emit(Event::Device(device.name().unwrap_or_else(|_| "Windows microphone".into())));
     let supported = device.default_input_config()?;
     let cfg = supported.config();
@@ -79,17 +107,35 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
     let (tx, rx) = mpsc::sync_channel(24);
     let failed = Arc::new(AtomicBool::new(false));
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => capture(&device,&cfg,tx,|v:f32| v,stop.clone(),failed.clone()),
-        SampleFormat::I16 => capture(&device,&cfg,tx,|v:i16| v as f32 / 32768.,stop.clone(),failed.clone()),
-        SampleFormat::U16 => capture(&device,&cfg,tx,|v:u16| v as f32 / 32768. - 1.,stop.clone(),failed.clone()),
+        SampleFormat::F32 => capture(&device,&cfg,tx,|v:f32| v,stop.clone(),failed.clone(),meter.clone()),
+        SampleFormat::I16 => capture(&device,&cfg,tx,|v:i16| v as f32 / 32768.,stop.clone(),failed.clone(),meter.clone()),
+        SampleFormat::U16 => capture(&device,&cfg,tx,|v:u16| v as f32 / 32768. - 1.,stop.clone(),failed.clone(),meter.clone()),
+        SampleFormat::I32 => capture(&device,&cfg,tx,|v:i32| v as f32 / 2147483648.,stop.clone(),failed.clone(),meter.clone()),
+        SampleFormat::F64 => capture(&device,&cfg,tx,|v:f64| v as f32,stop.clone(),failed.clone(),meter.clone()),
         _ => return Err("Микрофоны аудио формат дэмжигдэхгүй байна.".into()),
     }?;
     let mut gate = Gate::default();
     let mut frame = Vec::with_capacity(320);
     let mut phase = 0u64;
-    let mut frames = 0;
-    let mut peak = 0.0_f32;
-    stream.play()?;
+    stream.play().map_err(|e|format!("Микрофон эхэлсэнгүй. Windows зөвшөөрлөө шалгана уу. {e}"))?;
+    if input_only {
+        emit(Event::Status("Оролт шалгаж байна"));
+        while !stop.load(Ordering::Acquire) {
+            if failed.load(Ordering::Acquire) { return Err("Микрофон салсан байна.".into()); }
+            if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_millis(100)) {
+                return Err("Микрофон тасарлаа.".into());
+            }
+        }
+        return Ok(());
+    }
+    let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
+        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-small.bin"));
+    if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
+    emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
+    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
+    let mut state = model.create_state()?;
+    if stop.load(Ordering::Acquire) { return Ok(()); }
+    for _ in 0..24 { if rx.try_recv().is_err() {break;} }
     emit(Event::Status("Сонсож байна"));
     while !stop.load(Ordering::Acquire) {
         if failed.load(Ordering::Acquire) { return Err("Микрофоны холболт тасарлаа.".into()); }
@@ -105,16 +151,9 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
                 frame.push(sample);
                 if frame.len() < 320 { continue; }
                 let clip = gate.feed(&frame);
-                peak = peak.max(gate.level);
-                frames += 1;
-                if frames == 5 {
-                    emit(Event::Level((peak * 10.).clamp(0., 1.)));
-                    peak = 0.;
-                    frames = 0;
-                }
                 frame.clear();
                 if let Some(mut audio) = clip {
-                    emit(Event::Level(0.0));
+
                     let maximum = audio.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
                     if maximum > 0.0 && maximum < 0.4 {
                         let gain = (0.4 / maximum).min(8.0);
@@ -133,7 +172,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
                     if stop.load(Ordering::Acquire) { return Ok(()); }
                     let mut text = String::new();
                     for segment in state.as_iter() { text.push_str(segment.to_str_lossy()?.as_ref()); }
-                    while rx.try_recv().is_ok() {}
+                    for _ in 0..24 { if rx.try_recv().is_err() {break;} }
                     if !text.trim().is_empty() { emit(Event::Words(text.trim().to_owned())); }
                     emit(Event::Status("Сонсож байна"));
                     break 'chunk;
@@ -225,4 +264,16 @@ fn soft_signal_after_quiet_room() {
     for _ in 0..20 { assert!(gate.feed(&[0.008;320]).is_none()); }
     for _ in 0..34 { assert!(gate.feed(&[0.;320]).is_none()); }
     assert!(gate.feed(&[0.;320]).is_some());
+}
+
+#[test]
+fn meter_separates_missing_silent_and_quiet() {
+    let m=Meter::default();
+    assert_eq!(m.read(),None);
+    m.push(0.0);
+    assert_eq!(m.read(),Some(0.0));
+    m.push(0.0001);
+    m.push(0.00001);
+    assert_eq!(m.read(),Some(0.0001));
+    assert_eq!(m.read(),None);
 }
