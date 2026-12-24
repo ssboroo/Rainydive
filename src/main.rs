@@ -5,13 +5,14 @@ mod control;
 mod dictation;
 mod handsfree;
 mod grid;
+mod design;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
 use rainydive::{directory, documents, launch, merge, intent::{self, Task}};
 use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
 
-const BLUE: Color32 = Color32::from_rgb(43, 83, 222);
+const BLUE: Color32 = Color32::from_rgb(23, 70, 255);
 const INK: Color32 = Color32::from_rgb(22, 33, 63);
 const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
@@ -78,6 +79,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    design: design::Design,
     mic_test: bool, level: f32, device: String, transcript: String,
     grid: Option<grid::Grid>, grid_until: Option<Instant>,
     direct: bool, paused: bool,
@@ -85,7 +87,7 @@ struct Dive {
     mic: Option<Mic>, mic_status: String, deadline: Option<Instant>,
     folder: Option<PathBuf>, previous: String,
     input: String, message: String, pending: Option<Plan>,
-    worker: Option<Receiver<Reply>>, focus: bool,
+    worker: Option<Receiver<(Reply,bool)>>, focus: bool,
 }
 
 impl Dive {
@@ -138,6 +140,8 @@ impl Dive {
         self.reset_prompt();
         self.paused = false;
         self.level = 0.;
+        self.design.levels.fill(0.);
+        self.design.error=false;
         self.device.clear();
         self.awake_until = None;
         self.pending = None;
@@ -198,10 +202,17 @@ impl Dive {
             }
             return;
         }
+        match words.trim().trim_end_matches(['.', '!']).to_lowercase().as_str() {
+            "хөвүүлэх" | "жижиг горим" => { self.compact(ctx,true); return; }
+            "дэлгэх" | "үндсэн цонх" => { self.compact(ctx,false); return; }
+            "бараан горим" => { ctx.set_theme(ThemePreference::Dark); return; }
+            "цайвар горим" => { ctx.set_theme(ThemePreference::Light); return; }
+            _ => {}
+        }
         if let Some(mode) = mode {
             self.reset_prompt();
             match mode {
-                Mode::Help => self.message = handsfree::HELP.into(),
+                Mode::Help => { self.compact(ctx,false); self.design.page=2; self.message = handsfree::HELP.into(); },
                 Mode::Review => {
                     self.direct = false;
                     self.message = "Үйлдэл бүрийг батална.".into();
@@ -245,12 +256,17 @@ impl Dive {
     fn poll_voice(&mut self, ctx: &Context) {
         while let Some(mic) = &self.mic {
             match mic.events.try_recv() {
-                Ok(VoiceEvent::Level(v)) => self.level = v,
+                Ok(VoiceEvent::Level(v)) => {
+                    self.level=v;
+                    self.design.levels.rotate_right(1);
+                    self.design.levels[0]=v;
+                },
                 Ok(VoiceEvent::Device(name)) => self.device = name,
                 Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
                 Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
                 Err(mpsc::TryRecvError::Empty) => break,
                 other => {
+                    self.design.error=true;
                     self.mic_status = match other {
                         Ok(VoiceEvent::Error(e)) => e,
                         _ => "Микрофон зогслоо.".into(),
@@ -271,12 +287,16 @@ impl Dive {
         self.reset_prompt();
         self.worker = Some(rx);
         self.pending = None;
+        self.design.page=0;
+        self.design.error=false;
         self.message = "Ажиллаж байна…".into();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .map(|r| r.unwrap_or_else(|e| (e.to_string(), None)))
-                .unwrap_or_else(|_| ("Ажиллагаа тасалдлаа.".into(), None));
+            let reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+                Ok(Ok(value)) => (value,false),
+                Ok(Err(err)) => ((err.to_string(),None),true),
+                Err(_) => (("Ажиллагаа тасалдлаа.".into(),None),true),
+            };
             let _ = tx.send(reply);
             ctx.request_repaint();
         });
@@ -301,7 +321,12 @@ impl eframe::App for Dive {
         }
         self.poll_voice(ctx);
         if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
-            (self.message, self.pending) = reply;
+            ((self.message, self.pending),self.design.error) = reply;
+            if self.design.remember && self.pending.is_none() && !self.design.error {
+                let title=self.message.lines().next().unwrap_or_default();
+                self.design.history.push(title.chars().take(90).collect());
+                if self.design.history.len()>20 { self.design.history.remove(0); }
+            }
             self.worker = None;
             if self.paused {
                 self.reset_prompt();
@@ -323,6 +348,7 @@ impl eframe::App for Dive {
             self.pending = None;
             self.awake_until = None;
             self.reset_prompt();
+            self.transcript.clear();
             self.input.clear();
             self.message.clear();
             self.focus = true;
@@ -343,111 +369,11 @@ impl eframe::App for Dive {
                 } else { self.message = "Хавтас чирж оруулна уу.".into(); }
             }
         }
-        CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(245,248,255)).inner_margin(24)).show(ctx, |ui| {
-            ui.visuals_mut().override_text_color = Some(INK);
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(34.,34.), Sense::hover());
-                let p = rect.center();
-                ui.painter().rect_filled(rect, 11, BLUE);
-                for (x,h) in [(-7.,4.),(0.,9.),(7.,6.)] {
-                    ui.painter().line_segment([p+vec2(x+1.,-h),p+vec2(x-1.,h)], Stroke::new(3., Color32::WHITE));
-                }
-                ui.label(RichText::new("Rainydive").size(22.).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !idle { ui.spinner(); }
-                    ui.label(RichText::new(if self.pending.is_some() {"Баталгаажуулах"} else if idle {"Бэлэн"} else {"Ажиллаж байна"}).color(MUTE));
-                });
-            });
-            ui.add_space(10.);
-            ui.horizontal_wrapped(|ui| {
-                let title = if self.mic.is_some() { "Микрофон унтраах · F8" } else { "Ярих · F8" };
-                if ui.add(action(title)).clicked() { self.toggle_mic(ctx); }
-                if ui.checkbox(&mut self.wake_only, "«Рэйни» гэж дуудах").changed() {
-                    self.awake_until = None;
-                    self.pending = None;
-                    self.deadline = None;
-                }
-                if ui.checkbox(&mut self.direct, "Шууд горим").changed() { self.reset_prompt(); }
-                let status = if self.paused { "Түр зогссон · Микрофон асаалттай" } else { self.mic_status.as_str() };
-                ui.label(RichText::new(status).color(MUTE));
-            });
-            if self.mic.is_some() {
-                ui.add(egui::ProgressBar::new(self.level).desired_height(6.).fill(BLUE));
-                ui.label(RichText::new(&self.device).size(12.).color(MUTE));
-            }
-            if self.mic_test {
-                ui.add_space(15.);
-                ui.heading("Микрофон шалгах");
-                ui.label("«Тооны машинаа нээ» гэж хэлээд түр завсарлаарай. Энэ горимд команд гүйцэтгэхгүй.");
-                ui.add_space(10.);
-                ui.label(RichText::new(if self.transcript.is_empty() { "Таньсан өгүүлбэр энд гарна." } else { &self.transcript }).size(19.).color(BLUE));
-                if !self.transcript.is_empty() {
-                    let recognized = intent::parse(&self.transcript, false);
-                    ui.label(format!("Танигдсан үйлдэл · {}", recognized.label()));
-                }
-                return;
-            }
-            if self.deadline.is_some() {
-                ui.label(RichText::new("«Тийм гүйцэтгэ» эсвэл «Цуцал» гэж хэлнэ үү · 30 сек").color(BLUE));
-            }
-            ui.add_space(8.);
-            ui.add_enabled_ui(idle, |ui| {
-                ui.horizontal(|ui| {
-                    let path = self.folder.clone().unwrap_or_else(directory);
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    if self.folder.is_some() && ui.small_button("Буцаах").clicked() {
-                        self.folder = None;
-                        self.pending = None;
-                        self.message.clear();
-                    }
-                    ui.label(RichText::new(format!("{}   ·   Хавтас чирж солино",name.chars().take(24).collect::<String>())).color(MUTE)).on_hover_text(path.display().to_string());
-                });
-                ui.add_space(6.);
-                let mut submit = false;
-                egui::Frame::new().fill(Color32::WHITE).corner_radius(15).inner_margin(9)
-                    .stroke(Stroke::new(1.,Color32::from_rgb(212,223,248))).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let edit = ui.add_sized([ui.available_width()-108.,40.],
-                            TextEdit::singleline(&mut self.input).frame(false).font(FontId::proportional(18.))
-                            .hint_text("Юу хийх вэ?").char_limit(600));
-                        if self.focus { edit.request_focus(); self.focus = false; }
-                        if edit.changed() { self.pending = None; self.message.clear(); }
-                        submit = ui.add(action("Шалгах")).clicked() ||
-                            (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
-                    });
-                });
-                ui.add_space(10.);
-                ui.horizontal_wrapped(|ui| {
-                    for (name,cmd) in [("Excel хайх","Excel файлуудыг харуул"),("Нэгтгэх","Excel файлуудыг нэгтгэ"),("PDF","PDF харуул"),("Зураг","Зургууд харуул"),("Хавтас","Хавтсаа нээ")] {
-                        if ui.add(Button::new(RichText::new(name).color(BLUE)).fill(Color32::from_rgb(228,235,255))
-                            .stroke(Stroke::NONE).corner_radius(12).min_size(vec2(85.,29.))).clicked() {
-                            self.input = cmd.into();
-                            submit = true;
-                        }
-                    }
-                });
-                if submit && !self.input.trim().is_empty() {
-                    let text = self.input.clone();
-                    if dictation::payload(&text).is_none() { self.previous.clone_from(&text); } else { self.previous.clear(); }
-                    let dir = self.folder.clone().unwrap_or_else(directory);
-                    self.run(ctx, move || prepare(text, dir));
-                }
-                ui.add_space(14.);
-                if self.pending.is_some() {
-                    ui.horizontal(|ui| {
-                        if ui.add(action("Гүйцэтгэх")).clicked() {
-                            if let Some(plan) = self.pending.take() { self.run(ctx, move || execute(plan)); }
-                        }
-                        if ui.button("Цуцлах").clicked() { self.pending = None; self.message.clear(); self.focus = true; }
-                    });
-                }
-            });
-            ScrollArea::vertical().show(ui, |ui| {
-                if self.message.is_empty() {
-                    ui.label(RichText::new("Enter   Шалгах       Esc   Цэвэрлэх      Ctrl + ↑   Өмнөх").color(MUTE));
-                } else { ui.label(RichText::new(&self.message).size(15.)); }
-            });
-        });
+        if self.design.started.is_none() {
+            self.design.started=Some(Instant::now());
+            if std::env::args_os().any(|arg| arg=="--compact") {self.compact(ctx,true);}
+        }
+        self.render(ctx);
     }
 }
 
@@ -456,11 +382,11 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
     }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([630.,540.]).with_min_inner_size([470.,470.]),
+        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([460.,500.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive · 0.11 Beta 2", options, Box::new(|cc| {
-        cc.egui_ctx.set_visuals(Visuals::light());
+    eframe::run_native("Rainydive · 0.12 Beta", options, Box::new(|cc| {
+        cc.egui_ctx.set_theme(ThemePreference::System);
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
             let mut fonts = FontDefinitions::default();
