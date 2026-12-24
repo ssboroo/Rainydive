@@ -2,9 +2,13 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Task { List, Merge, Folder, Calculator, Notes, Ask, Stop }
+pub enum Task { List, Merge, Folder, Calculator, Notes, Pdf, Word, Images, Paint, Processes, Ask, Stop }
 
 impl Task {
+    pub fn listing(self) -> bool {
+        matches!(self, Self::List | Self::Pdf | Self::Word | Self::Images)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::List => "Хавтас дахь Excel файлуудыг жагсаах",
@@ -12,6 +16,11 @@ impl Task {
             Self::Folder => "Сонгосон хавтсыг нээх",
             Self::Calculator => "Тооны машин нээх",
             Self::Notes => "Notepad нээх",
+            Self::Pdf => "PDF файлууд",
+            Self::Word => "Word баримтууд",
+            Self::Images => "Зургийн файлууд",
+            Self::Paint => "Paint нээх",
+            Self::Processes => "Task Manager нээх",
             Self::Ask => "Ямар үйлдэл хийхээ нэг өгүүлбэрээр тодруулна уу.",
             Self::Stop => "Үйлдэл зогслоо.",
         }
@@ -25,20 +34,32 @@ pub fn parse(input: &str, ai: bool) -> Task {
         .filter(|w| !w.is_empty()).collect();
     let has = |keys: &str| keys.split_whitespace().any(|k| words.contains(&k));
     let stem = |keys: &str| keys.split_whitespace().any(|k| words.iter().any(|w| w.starts_with(k)));
-    if has("бүү битгий boli боль stop cancel зогс цуцал bolio bitgii buu no not dont never хэрэггүй hereggui больё") ||
+    if stem("битгий bitgii цуцал tsutsal зогсо zogsoo") || has("бүү битгий boli боль stop cancel зогс цуцал bolio bitgii buu no not dont never хэрэггүй hereggui больё") ||
         words.iter().any(|w| ["гүй","gui","гүи"].iter().any(|s| w.ends_with(*s))) { return Stop; }
-    if has("үү уу вэ бэ uu ve be эсвэл esvel") || words.is_empty() || input.contains('?') || stem("устга арилга delete remove ustga arilga илгээ yavuul send яаж yaj хэрхэн herhen how дараа daraa") { return Ask; }
+    if lower.contains("don't") || lower.contains("don’t") || has("үү уу вэ бэ uu ve be эсвэл esvel") || words.is_empty() || input.contains('?') || stem("устга арилга delete remove ustga arilga илгээ yavuul send яаж yaj хэрхэн herhen how дараа daraa") { return Ask; }
+    let pdf = stem("pdf пдф пидиеф");
+    let word = stem("word docx ворд");
+    let images = stem("зураг зургу zurag zurgu photo image");
+    let paint = stem("paint пэйнт пэинт");
+    let processes = stem("taskmgr") || (has("task таск") && stem("manager менежер")) ||
+        (has("ажлын ajliin") && stem("менежер menejer"));
     let excel = stem("excel exel эксел эксэл эксель хүснэгт husnegt xlsx xls eksel");
     let calc = (has("тооны toony toonii tooni") && stem("машин mashin")) || stem("calc тоолуур тооцоолуур tootsooluur калькулятор");
     let notes = stem("notepad ноүтпад нотепад тэмдэглэл temdeglel");
     let folder = stem("татсан таталт download tatsan tatalt хавтас folder havtas");
     let merge = (has("нэг neg") && stem("файл file") && stem("болго bolgo")) || stem("нэгт нэгтгэ нийлүүл цуглуул negt niiluul tsugluul merge combine");
-    let list = stem("жагса харуул хай олж jagsaa haruul hai olj list show") || has("ол ol");
-    let open = stem("нээ nee open гаргаадөг асаа asaa ongoil онгойл ажиллуул ajilluul");
-    if [calc, notes, excel].into_iter().filter(|v| *v).count() > 1 ||
+    let list = stem("жагса үзүүл uzuul үзье харуул хай олж jagsaa haruul hai olj list show") || has("ол ol");
+    let open = ((processes || paint || calc || notes) && stem("гарга garga")) || stem("нээ nee open асаа asaa ongoil онгойл ажиллуул ajilluul");
+    if [calc, notes, excel, pdf, word, images, paint, processes].into_iter().filter(|v| *v).count() > 1 ||
        [merge, list, open].into_iter().filter(|v| *v).count() > 1 ||
-       (folder && (calc || notes)) { return Ask; }
+       (folder && (calc || notes || paint || processes)) { return Ask; }
     match () {
+        _ if pdf && list => Pdf,
+        _ if word && list => Word,
+        _ if images && list => Images,
+        _ if paint && open => Paint,
+        _ if processes && open => Processes,
+        _ if pdf || word || images || paint || processes => Ask,
         _ if excel && merge => Merge,
         _ if excel && list => List,
         _ if calc && open => Calculator,
@@ -95,6 +116,16 @@ fn mongolian_commands() {
         ("Татсан хүснэгтүүдээ нэг файл болго", Merge),
         ("тооцоолуураа онгойлго", Calculator),
         ("excel нэгтгэх үү", Ask),
+        ("PDF-үүдээ үзүүл", Pdf),
+        ("tatsan zurguudaa haruul", Images),
+        ("Word баримтуудаа олж өг", Word),
+        ("paint neegeed ug", Paint),
+        ("Ажлын менежерээ гарга", Processes),
+        ("task manager bitgii neegeerei", Stop),
+        ("task manager tsutsal", Stop),
+        ("pdf болон excel харуул", Ask),
+        ("PDF файлыг нэгтгэ", Ask),
+        ("зураг устга", Ask),
         ("excel", Ask),
         ("", Ask)
     ] { assert_eq!(parse(text, false), expected, "{text}"); }

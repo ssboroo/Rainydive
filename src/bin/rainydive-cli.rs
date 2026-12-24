@@ -15,14 +15,14 @@ fn main() -> Result<()> {
     let dir = directory();
     let output = dir.join("Rainydive-report.xlsx");
     let mut files = vec![];
-    if matches!(task, Task::List | Task::Merge | Task::Folder) {
+    if task.listing() || matches!(task, Task::Merge | Task::Folder) {
         println!("{}", dir.display());
         if !dir.is_absolute() || !dir.is_dir() { return Err("RAINY_DIR замыг шалгана уу".into()); }
         if task != Task::Folder {
-            files = inputs(&dir)?;
+            files = documents(&dir, task)?;
             for f in &files { println!("{}", f.display()); }
             println!("Нийт {} файл", files.len());
-            if task == Task::List || files.is_empty() { return Ok(()); }
+            if task.listing() || files.is_empty() { return Ok(()); }
             println!("Үр дүн → {}. Зөвхөн утгыг хуулна.", output.display());
         }
     }

@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use eframe::egui::{self, *};
-use rainydive::{directory, inputs, launch, merge, intent::{self, Task}};
+use rainydive::{directory, documents, launch, merge, intent::{self, Task}};
 use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
 
 const BLUE: Color32 = Color32::from_rgb(43, 83, 222);
@@ -10,20 +10,25 @@ const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 struct Plan { task: Task, dir: PathBuf, files: Vec<PathBuf> }
 type Reply = (String, Option<Plan>);
 
-fn prepare(input: String) -> rainydive::Result<Reply> {
+fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
     let task = intent::parse(&input, std::env::var("RAINY_AI").as_deref() == Ok("1"));
-    let dir = directory();
+
     let mut msg = task.label().to_owned();
     let mut files = vec![];
     if matches!(task, Task::Stop | Task::Ask) { return Ok((msg, None)); }
-    if matches!(task, Task::List | Task::Merge | Task::Folder) {
+    if task.listing() || matches!(task, Task::Merge | Task::Folder) {
         if !dir.is_absolute() || !dir.is_dir() { return Err("RAINY_DIR хавтсаа шалгана уу.".into()); }
         msg.push_str(&format!("\n{}", dir.display()));
         if task != Task::Folder {
-            files = inputs(&dir)?;
+            files = documents(&dir, task)?;
             msg.push_str(&format!("\nНийт {} файл", files.len()));
-            for f in &files { msg.push_str(&format!("\n{}", f.file_name().unwrap_or_default().to_string_lossy())); }
-            if task == Task::List || files.is_empty() { return Ok((msg, None)); }
+            for f in files.iter().take(150) { msg.push_str(&format!("\n{}", f.file_name().unwrap_or_default().to_string_lossy())); }
+            if files.len() > 150 {
+                if task == Task::Merge {
+                    for f in &files[150..] { msg.push_str(&format!("\n{}", f.display())); }
+                } else { msg.push_str("\nЭхний 150 файлыг харуулав."); }
+            }
+            if task.listing() || files.is_empty() { return Ok((msg, None)); }
             if dir.join("Rainydive-report.xlsx").exists() {
                 return Err("Rainydive-report.xlsx аль хэдийн байна. Тайлангаа зөөж дахин оролдоно уу.".into());
             }
@@ -47,6 +52,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    folder: Option<PathBuf>, previous: String,
     input: String, message: String, pending: Option<Plan>,
     worker: Option<Receiver<Reply>>, focus: bool,
 }
@@ -81,7 +87,26 @@ impl eframe::App for Dive {
         }
         let idle = self.worker.is_none();
         if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            *self = Self { focus:true, ..Default::default() };
+            self.pending = None;
+            self.input.clear();
+            self.message.clear();
+            self.focus = true;
+        }
+        if idle && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowUp)) && !self.previous.is_empty() {
+            self.input.clone_from(&self.previous);
+            self.pending = None;
+            self.message.clear();
+            self.focus = true;
+        }
+        if idle {
+            if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+                self.pending = None;
+                if path.is_absolute() && path.is_dir() {
+                    self.folder = Some(path);
+                    self.message.clear();
+                    self.focus = true;
+                } else { self.message = "Хавтас чирж оруулна уу.".into(); }
+            }
         }
         CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(245,248,255)).inner_margin(24)).show(ctx, |ui| {
             ui.visuals_mut().override_text_color = Some(INK);
@@ -100,6 +125,17 @@ impl eframe::App for Dive {
             });
             ui.add_space(20.);
             ui.add_enabled_ui(idle, |ui| {
+                ui.horizontal(|ui| {
+                    let path = self.folder.clone().unwrap_or_else(directory);
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    if self.folder.is_some() && ui.small_button("Буцаах").clicked() {
+                        self.folder = None;
+                        self.pending = None;
+                        self.message.clear();
+                    }
+                    ui.label(RichText::new(format!("{}   ·   Хавтас чирж солино",name.chars().take(24).collect::<String>())).color(MUTE)).on_hover_text(path.display().to_string());
+                });
+                ui.add_space(6.);
                 let mut submit = false;
                 egui::Frame::new().fill(Color32::WHITE).corner_radius(15).inner_margin(9)
                     .stroke(Stroke::new(1.,Color32::from_rgb(212,223,248))).show(ui, |ui| {
@@ -115,7 +151,7 @@ impl eframe::App for Dive {
                 });
                 ui.add_space(10.);
                 ui.horizontal_wrapped(|ui| {
-                    for (name,cmd) in [("Excel хайх","Excel файлуудыг харуул"),("Нэгтгэх","Excel файлуудыг нэгтгэ"),("Татсан файл","Татсан хавтсаа нээ")] {
+                    for (name,cmd) in [("Excel хайх","Excel файлуудыг харуул"),("Нэгтгэх","Excel файлуудыг нэгтгэ"),("PDF","PDF харуул"),("Зураг","Зургууд харуул"),("Хавтас","Хавтсаа нээ")] {
                         if ui.add(Button::new(RichText::new(name).color(BLUE)).fill(Color32::from_rgb(228,235,255))
                             .stroke(Stroke::NONE).corner_radius(12).min_size(vec2(85.,29.))).clicked() {
                             self.input = cmd.into();
@@ -125,7 +161,9 @@ impl eframe::App for Dive {
                 });
                 if submit && !self.input.trim().is_empty() {
                     let text = self.input.clone();
-                    self.run(ctx, move || prepare(text));
+                    self.previous.clone_from(&text);
+                    let dir = self.folder.clone().unwrap_or_else(directory);
+                    self.run(ctx, move || prepare(text, dir));
                 }
                 ui.add_space(14.);
                 if self.pending.is_some() {
@@ -139,7 +177,7 @@ impl eframe::App for Dive {
             });
             ScrollArea::vertical().show(ui, |ui| {
                 if self.message.is_empty() {
-                    ui.label(RichText::new("Enter   Шалгах       Esc   Цэвэрлэх").color(MUTE));
+                    ui.label(RichText::new("Enter   Шалгах       Esc   Цэвэрлэх      Ctrl + ↑   Өмнөх").color(MUTE));
                 } else { ui.label(RichText::new(&self.message).size(15.)); }
             });
         });
@@ -148,7 +186,7 @@ impl eframe::App for Dive {
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([590.,350.]).with_min_inner_size([450.,320.]),
+        viewport: ViewportBuilder::default().with_inner_size([590.,390.]).with_min_inner_size([450.,380.]),
         ..Default::default()
     };
     eframe::run_native("Rainydive", options, Box::new(|cc| {

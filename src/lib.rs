@@ -7,13 +7,26 @@ use std::{env, fs, io::{self, Write}, path::{Path, PathBuf}, process::Command};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn inputs(dir: &Path) -> Result<Vec<PathBuf>> {
+    documents(dir, Task::List)
+}
+
+pub fn documents(dir: &Path, task: Task) -> Result<Vec<PathBuf>> {
+    let extensions: &[&str] = match task {
+        Task::Pdf => &["pdf"],
+        Task::Word => &["doc", "docx"],
+        Task::Images => &["jpg", "jpeg", "webp", "png", "gif", "bmp", "heic", "avif"],
+        Task::List | Task::Merge => &["xls", "xlsx"],
+        _ => return Err("Файлын төрөл тодорхойгүй".into()),
+    };
     let mut files = vec![];
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if entry.file_type()?.is_file() && !name.starts_with("~$") &&
-            !name.starts_with("rainydive-") && (name.ends_with(".xlsx") || name.ends_with(".xls")) {
+        if name.starts_with("~$") || (matches!(task, Task::List | Task::Merge)
+            && name.starts_with("rainydive-")) { continue; }
+        if name.rsplit_once('.').is_some_and(|(_, ext)| extensions.contains(&ext))
+            && entry.file_type()?.is_file() {
             files.push(path);
         }
     }
@@ -87,6 +100,8 @@ pub fn launch(task: Task, dir: &Path) -> Result<()> {
         let mut cmd = match task {
             Task::Folder => Command::new(root.join("explorer.exe")),
             Task::Calculator => Command::new(root.join("System32/calc.exe")),
+            Task::Paint => Command::new(root.join("System32/mspaint.exe")),
+            Task::Processes => Command::new(root.join("System32/Taskmgr.exe")),
             Task::Notes => Command::new(root.join("System32/notepad.exe")),
             _ => return Err("Unsupported task".into()),
         };
@@ -113,6 +128,22 @@ fn round_trip() -> Result<()> {
     assert_eq!(b.worksheet_range("Нэгдсэн")?.height(), 3);
     assert_eq!(b.worksheet_range("Тайлан")?.height(), 3);
     drop(b);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn filter_documents() -> Result<()> {
+    let dir = env::temp_dir().join(format!("rainydive-filter-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    for name in ["Сар.PDF", "a.pdf.exe", "~$temp.docx", "b.Doc", "цас.JPG", "1.webp"] {
+        fs::write(dir.join(name), b"")?;
+    }
+    fs::create_dir(dir.join("folder.pdf"))?;
+    assert_eq!(documents(&dir, Task::Pdf)?, vec![dir.join("Сар.PDF")]);
+    assert_eq!(documents(&dir, Task::Word)?, vec![dir.join("b.Doc")]);
+    assert_eq!(documents(&dir, Task::Images)?.len(), 2);
+    assert!(inputs(&dir)?.is_empty());
     fs::remove_dir_all(dir)?;
     Ok(())
 }
