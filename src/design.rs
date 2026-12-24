@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn base() -> Vec2 { vec2(620.,655.) }
+pub fn base() -> Vec2 { vec2(650.,708.) }
 const NIGHT: Color32 = Color32::from_rgb(11,19,43);
 const ICE: Color32 = Color32::from_rgb(245,248,255);
 const AQUA: Color32 = Color32::from_rgb(0,184,255);
@@ -60,11 +60,24 @@ impl Dive {
     fn wave(&self, ui:&mut Ui, small:bool) {
         let live = self.mic.is_some() && !self.paused;
         let width = if small { 74. } else { ui.available_width().min(394.) };
-        let height = if small { 32. } else { 84. };
+        let height = if small { 32. } else { 100. };
         let (r,_) = ui.allocate_exact_size(vec2(width,height),Sense::hover());
         let half:i32 = if small {5} else {14};
         let step = width / (2*half+1) as f32;
         let t = ui.input(|i| i.time as f32);
+        if !small {
+            let p = ui.painter();
+            for j in 0..14 {
+                let k=j as f32/13.;
+                let points:Vec<_>=(0..=96).map(|i|{
+                    let u=i as f32/96.;
+                    let taper=(u*std::f32::consts::PI).sin();
+                    let y=(u*9.+2.8*k).sin()*taper*(13.+self.level*18.)+(k-0.5)*22.*taper;
+                    pos2(r.left()+u*r.width(),r.center().y+y)
+                }).collect();
+                p.add(Shape::line(points,Stroke::new(1.,Color32::from_rgba_unmultiplied(35,163,255,32))));
+            }
+        }
         for n in -half..=half {
             let k = n.unsigned_abs() as usize;
             let edge = k as f32 / (half+1) as f32;
@@ -90,6 +103,9 @@ impl Dive {
         let (r,resp) = ui.allocate_exact_size(vec2(64.,64.),Sense::click());
         let c = r.center();
         let p = ui.painter();
+        for i in 0..5 {
+            p.circle_filled(c,32.+i as f32*1.3+self.level*2.,Color32::from_rgba_unmultiplied(42,124,255,16));
+        }
         p.circle_filled(c,31.,if resp.hovered() { Color32::from_rgb(48,104,255) } else { BLUE });
         let s = Stroke::new(2.4,Color32::WHITE);
         p.rect_stroke(Rect::from_center_size(c-vec2(0.,4.),vec2(11.,19.)),6,s,StrokeKind::Middle);
@@ -173,7 +189,21 @@ impl Dive {
                 });
                 return;
             }
-            ui.horizontal(|ui|{
+            ui.spacing_mut().item_spacing=vec2(8.,8.);
+            ui.spacing_mut().button_padding=vec2(9.,7.);
+            let tint=if dark {Color32::from_rgb(35,52,87)} else {Color32::from_rgb(227,236,255)};
+            let border=if dark {Color32::from_rgb(43,63,97)} else {Color32::from_rgb(217,228,251)};
+            {
+                let widgets=&mut ui.visuals_mut().widgets;
+                widgets.inactive.weak_bg_fill=tint;
+                widgets.inactive.bg_stroke=Stroke::NONE;
+                widgets.inactive.corner_radius=CornerRadius::same(10);
+                widgets.hovered.weak_bg_fill=accent.gamma_multiply(0.23);
+                widgets.hovered.corner_radius=CornerRadius::same(10);
+                widgets.hovered.bg_stroke=Stroke::new(1.,accent);
+                widgets.active.corner_radius=CornerRadius::same(10);
+            }
+            ui.horizontal_wrapped(|ui|{
                 logo(ui);
                 ui.label(RichText::new("Rainydive").strong().size(23.));
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -183,7 +213,7 @@ impl Dive {
                 });
             });
             ui.add_space(12.);
-            ui.separator();
+            ui.add_space(2.);
             ScrollArea::vertical().id_salt(self.design.page).show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 if self.design.page!=0 {
@@ -231,22 +261,43 @@ impl Dive {
                 }
                 let pending=self.pending.is_some();
                 let busy=self.worker.is_some();
+                egui::Frame::new().fill(card).stroke(Stroke::new(1.,border)).inner_margin(18).corner_radius(24).show(ui,|ui|{
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui|{
+                    let active=self.mic.is_some();
+                    let color=if pending||self.paused {Color32::from_rgb(226,149,29)}else if active{Color32::from_rgb(15,181,134)}else{muted};
+                    let (dot,_)=ui.allocate_exact_size(vec2(12.,16.),Sense::hover());
+                    ui.painter().circle_filled(dot.center(),4.,color);
+                    ui.label(RichText::new(if self.mic_test {"ОРОЛТ ШАЛГАХ"} else if self.paused {"ТҮР ЗОГССОН"} else if self.wake_only {"РЭЙНИ"} else if self.direct {"ШУУД ГОРИМ"} else {"БАТАЛГААТАЙ ГОРИМ"}).size(12.).strong().color(muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                        ui.label(RichText::new("МОНГОЛ  /  MN").size(12.).color(accent).strong());
+                    });
+                });
                 ui.vertical_centered(|ui|{
-                    ui.add_space(10.);
+                    ui.add_space(4.);
                     self.wave(ui,false);
                     let title=if pending {"Баталгаажуулах"} else if busy {"Ажиллаж байна"} else if self.paused {"Түр зогссон"} else if self.mic.is_none() {"Микрофон унтарсан"} else {self.mic_status.as_str()};
                     ui.label(RichText::new(title).strong().size(29.));
                     if self.mic.is_none() && !self.mic_status.is_empty(){ui.label(&self.mic_status);}
                     ui.label(RichText::new(if self.input_only {"Микрофондоо ярьж түвшинг шалгана уу"} else if self.transcript.is_empty() {"«Тооны машинаа нээ» гэж хэлээрэй"}else{self.transcript.as_str()}).size(18.).color(muted));
-                    ui.add_space(10.);
+                    ui.add_space(8.);
                     ui.allocate_ui_with_layout(vec2(252.,68.),Layout::left_to_right(Align::Center),|ui|{
                         if ui.add_enabled(self.mic.is_some() && !self.mic_test,Button::new(if self.paused {"Үргэлжлүүл"}else{"Түр зогс"}).min_size(vec2(84.,34.))).clicked(){self.pause_voice();}
                         self.mic_button(ui,ctx);
                         if ui.add_sized([84.,34.],Button::new("Тохиргоо")).clicked(){self.design.page=1;}
                     });
+                    ui.add_space(5.);
                     ui.label(RichText::new(if self.mic.is_none() {"F8  ·  Микрофон асаах"} else if self.paused {"Микрофон асаалттай"} else {self.device.as_str()}).color(muted).size(13.));
                 });
-                ui.add_space(14.);
+                if self.mic.is_some() {
+                    let (bar,_)=ui.allocate_exact_size(vec2(ui.available_width(),5.),Sense::hover());
+                    ui.painter().rect_filled(bar,3,tint);
+                    if self.level>0. {
+                        ui.painter().rect_filled(Rect::from_min_size(bar.min,vec2(bar.width()*self.level,5.)),3,accent);
+                    }
+                }
+                });
+                ui.add_space(12.);
                 if pending {
                     let secs=self.deadline.map(|t|t.saturating_duration_since(Instant::now()).as_secs()+1).unwrap_or(0);
                     let prompt = if self.deadline.is_some(){ format!("Тийм гүйцэтгэ  /  Цуцал   ·   {secs} сек") } else {"Үйлдлээ батална уу".into()};
@@ -264,10 +315,19 @@ impl Dive {
                     });
                 }
                 if self.mic_test {
-                    ui.heading("Микрофон шалгах");
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(RichText::new("Микрофон шалгах").size(19.).strong());
+                        if !self.input_only && self.mic.is_some(){
+                            let ready=self.mic_status.starts_with("Сонсож") || self.mic_status.starts_with("Үг таниг") || self.mic_status.starts_with("Дохио");
+                            if ui.add_enabled(ready,action("4 секунд ярих")).clicked() {
+                                self.transcript.clear();
+                                if let Some(m)=&self.mic {m.meter.record.store(true,std::sync::atomic::Ordering::Release);}
+                            }
+                        }
+                    });
                     self.input_panel(ui,ctx);
                     if self.input_only {ui.label("Зөвхөн дууны түвшин шалгана. Яриа танихын тулд Test-Microphone.cmd нээнэ.");return;}
-                    ui.label("Энэ горимд команд гүйцэтгэхгүй.");
+                    ui.label("Энэ горимд команд гүйцэтгэхгүй. Дууг файлд хадгалахгүй.");
                     if !self.transcript.is_empty(){ui.label(intent::parse(&self.transcript,false).label());}
                     return;
                 }
@@ -287,10 +347,12 @@ impl Dive {
                             }
                         });
                     });
-                    ui.add_space(10.);
+                    ui.add_space(8.);
+                    ui.label(RichText::new("ХУРДАН СОНГОЛТ").size(12.).strong().color(muted));
                     ui.horizontal_wrapped(|ui|{
+                        let width=((ui.available_width()-32.)/5.).floor().max(68.);
                         for (name,cmd) in [("Excel","Excel харуул"),("Нэгтгэх","Excel нэгтгэ"),("PDF","PDF харуул"),("Зураг","Зураг харуул"),("Хавтас","Хавтсаа нээ")]{
-                            if ui.add(Button::new(RichText::new(name).color(accent)).fill(card).corner_radius(12).min_size(vec2(73.,32.))).clicked(){
+                            if ui.add(Button::new(RichText::new(name).color(accent)).fill(card).corner_radius(12).min_size(vec2(width,40.))).clicked(){
                                 self.input=cmd.into();
                                 let dir=self.folder.clone().unwrap_or_else(directory);
                                 self.run(ctx,move||prepare(cmd.into(),dir));

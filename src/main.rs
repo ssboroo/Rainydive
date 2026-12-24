@@ -396,7 +396,7 @@ fn main() -> eframe::Result<()> {
         viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([460.,500.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive · 0.12 Beta 2", options, Box::new(|cc| {
+    eframe::run_native("Rainydive · 0.12 Beta 3", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(ThemePreference::System);
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {

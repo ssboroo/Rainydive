@@ -6,6 +6,7 @@ use eframe::egui::Context;
 pub enum Event { Device(String), Status(&'static str), Words(String), Error(String) }
 #[derive(Default)]
 pub struct Meter {
+    pub record: AtomicBool,
     peak: std::sync::atomic::AtomicU32,
     frames: std::sync::atomic::AtomicU32,
 }
@@ -115,6 +116,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
         _ => return Err("Микрофоны аудио формат дэмжигдэхгүй байна.".into()),
     }?;
     let mut gate = Gate::default();
+    let mut manual:Option<Vec<f32>>=None;
     let mut frame = Vec::with_capacity(320);
     let mut phase = 0u64;
     stream.play().map_err(|e|format!("Микрофон эхэлсэнгүй. Windows зөвшөөрлөө шалгана уу. {e}"))?;
@@ -150,7 +152,21 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                 phase -= rate;
                 frame.push(sample);
                 if frame.len() < 320 { continue; }
-                let clip = gate.feed(&frame);
+                if meter.record.swap(false,Ordering::AcqRel) {
+                    gate=Gate::default();
+                    manual=Some(Vec::with_capacity(64000));
+                    emit(Event::Status("4 секунд ярьж эхлээрэй"));
+                }
+                let clip = if let Some(buf)=manual.as_mut() {
+                    buf.extend_from_slice(&frame);
+                    if buf.len()>=64000 {
+                        let captured=manual.take().unwrap();
+                        if captured.iter().all(|v|v.abs()<0.00001) {
+                            emit(Event::Status("Дохио алга · Оролтоо солино уу"));
+                            None
+                        } else { Some(captured) }
+                    } else { None }
+                } else {gate.feed(&frame)};
                 frame.clear();
                 if let Some(mut audio) = clip {
 
@@ -173,8 +189,10 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                     let mut text = String::new();
                     for segment in state.as_iter() { text.push_str(segment.to_str_lossy()?.as_ref()); }
                     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
-                    if !text.trim().is_empty() { emit(Event::Words(text.trim().to_owned())); }
-                    emit(Event::Status("Сонсож байна"));
+                    if !text.trim().is_empty() {
+                        emit(Event::Words(text.trim().to_owned()));
+                        emit(Event::Status("Сонсож байна"));
+                    } else {emit(Event::Status("Үг танигдсангүй · Дахин хэлнэ үү"));}
                     break 'chunk;
                 }
             }
@@ -260,6 +278,7 @@ pub fn check_model() -> rainydive::Result<()> {
 #[test]
 fn soft_signal_after_quiet_room() {
     let mut gate = Gate::default();
+    let mut manual:Option<Vec<f32>>=None;
     for _ in 0..70 { assert!(gate.feed(&[0.0005;320]).is_none()); }
     for _ in 0..20 { assert!(gate.feed(&[0.008;320]).is_none()); }
     for _ in 0..34 { assert!(gate.feed(&[0.;320]).is_none()); }
