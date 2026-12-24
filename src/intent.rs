@@ -27,14 +27,14 @@ pub fn parse(input: &str, ai: bool) -> Task {
     let stem = |keys: &str| keys.split_whitespace().any(|k| words.iter().any(|w| w.starts_with(k)));
     if has("бүү битгий boli боль stop cancel зогс цуцал bolio bitgii buu no not dont never хэрэггүй hereggui больё") ||
         words.iter().any(|w| ["гүй","gui","гүи"].iter().any(|s| w.ends_with(*s))) { return Stop; }
-    if words.is_empty() || input.contains('?') || stem("устга арилга delete remove ustga arilga илгээ yavuul send яаж yaj хэрхэн herhen how дараа daraa") { return Ask; }
-    let excel = stem("excel exel эксел эксэл эксель xlsx xls eksel");
-    let calc = stem("calc тооны тоолуур toony toonii tooni тоонын калькулятор");
+    if has("үү уу вэ бэ uu ve be эсвэл esvel") || words.is_empty() || input.contains('?') || stem("устга арилга delete remove ustga arilga илгээ yavuul send яаж yaj хэрхэн herhen how дараа daraa") { return Ask; }
+    let excel = stem("excel exel эксел эксэл эксель хүснэгт husnegt xlsx xls eksel");
+    let calc = (has("тооны toony toonii tooni") && stem("машин mashin")) || stem("calc тоолуур тооцоолуур tootsooluur калькулятор");
     let notes = stem("notepad ноүтпад нотепад тэмдэглэл temdeglel");
     let folder = stem("татсан таталт download tatsan tatalt хавтас folder havtas");
-    let merge = stem("нэгт нэгэд нийлүүл negt niiluul merge combine");
+    let merge = (has("нэг neg") && stem("файл file") && stem("болго bolgo")) || stem("нэгт нэгтгэ нийлүүл цуглуул negt niiluul tsugluul merge combine");
     let list = stem("жагса харуул хай олж jagsaa haruul hai olj list show") || has("ол ol");
-    let open = stem("нээ nee open асаа asaa ажиллуул ajilluul");
+    let open = stem("нээ nee open гаргаадөг асаа asaa ongoil онгойл ажиллуул ajilluul");
     if [calc, notes, excel].into_iter().filter(|v| *v).count() > 1 ||
        [merge, list, open].into_iter().filter(|v| *v).count() > 1 ||
        (folder && (calc || notes)) { return Ask; }
@@ -91,6 +91,10 @@ fn mongolian_commands() {
         ("excel яаж нэгтгэх вэ", Ask),
         ("excel negtgeed ustga", Ask),
         ("calc notepad nee", Ask),
+        ("husnegtuudee neg file bolgood ug", Merge),
+        ("Татсан хүснэгтүүдээ нэг файл болго", Merge),
+        ("тооцоолуураа онгойлго", Calculator),
+        ("excel нэгтгэх үү", Ask),
         ("excel", Ask),
         ("", Ask)
     ] { assert_eq!(parse(text, false), expected, "{text}"); }
