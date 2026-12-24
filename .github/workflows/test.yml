@@ -16,7 +16,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist,empty | Out-Null
-          Copy-Item target/release/rainydive.exe,target/release/rainydive-cli.exe,Install-Voice.ps1,Start-Voice.cmd,BETA.md,README.md,Cargo.lock dist/
+          Copy-Item target/release/rainydive.exe,target/release/rainydive-cli.exe,Install-Voice.ps1,Start-Voice.cmd,Test-Microphone.cmd,BETA.md,README.md,Cargo.lock dist/
           $env:RAINY_DIR = (Resolve-Path empty).Path
           [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
           $answer = "PDF харуул" | .\dist\rainydive-cli.exe
@@ -61,4 +61,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create v0.11.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.11 Beta · Windows x64" --notes-file BETA.md
+          gh release create v0.11.0-beta.2 Rainydive-Lite.zip Rainydive-Offline.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.11 Beta 2 · Windows x64" --notes-file BETA.md

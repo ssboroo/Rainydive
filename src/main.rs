@@ -78,6 +78,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    mic_test: bool, level: f32, device: String, transcript: String,
     grid: Option<grid::Grid>, grid_until: Option<Instant>,
     direct: bool, paused: bool,
     wake_only: bool, awake_until: Option<Instant>,
@@ -136,6 +137,8 @@ impl Dive {
     fn toggle_mic(&mut self, ctx: &Context) {
         self.reset_prompt();
         self.paused = false;
+        self.level = 0.;
+        self.device.clear();
         self.awake_until = None;
         self.pending = None;
         self.deadline = None;
@@ -148,6 +151,8 @@ impl Dive {
     }
 
     fn hear(&mut self, ctx: &Context, words: String) {
+        self.transcript.clone_from(&words);
+        if self.mic_test { return; }
         let called = voice::wake(&words);
         let addressed = called.is_some();
         let words = called.unwrap_or(words);
@@ -240,6 +245,8 @@ impl Dive {
     fn poll_voice(&mut self, ctx: &Context) {
         while let Some(mic) = &self.mic {
             match mic.events.try_recv() {
+                Ok(VoiceEvent::Level(v)) => self.level = v,
+                Ok(VoiceEvent::Device(name)) => self.device = name,
                 Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
                 Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -364,6 +371,22 @@ impl eframe::App for Dive {
                 let status = if self.paused { "Түр зогссон · Микрофон асаалттай" } else { self.mic_status.as_str() };
                 ui.label(RichText::new(status).color(MUTE));
             });
+            if self.mic.is_some() {
+                ui.add(egui::ProgressBar::new(self.level).desired_height(6.).fill(BLUE));
+                ui.label(RichText::new(&self.device).size(12.).color(MUTE));
+            }
+            if self.mic_test {
+                ui.add_space(15.);
+                ui.heading("Микрофон шалгах");
+                ui.label("«Тооны машинаа нээ» гэж хэлээд түр завсарлаарай. Энэ горимд команд гүйцэтгэхгүй.");
+                ui.add_space(10.);
+                ui.label(RichText::new(if self.transcript.is_empty() { "Таньсан өгүүлбэр энд гарна." } else { &self.transcript }).size(19.).color(BLUE));
+                if !self.transcript.is_empty() {
+                    let recognized = intent::parse(&self.transcript, false);
+                    ui.label(format!("Танигдсан үйлдэл · {}", recognized.label()));
+                }
+                return;
+            }
             if self.deadline.is_some() {
                 ui.label(RichText::new("«Тийм гүйцэтгэ» эсвэл «Цуцал» гэж хэлнэ үү · 30 сек").color(BLUE));
             }
@@ -433,10 +456,10 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
     }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([610.,490.]).with_min_inner_size([470.,470.]),
+        viewport: ViewportBuilder::default().with_inner_size([630.,540.]).with_min_inner_size([470.,470.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive · 0.11 Beta", options, Box::new(|cc| {
+    eframe::run_native("Rainydive · 0.11 Beta 2", options, Box::new(|cc| {
         cc.egui_ctx.set_visuals(Visuals::light());
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
@@ -446,9 +469,10 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut app = Dive { focus:true, ..Default::default() };
+        app.mic_test = std::env::args_os().any(|arg| arg == "--mic-test");
         app.direct = std::env::args_os().any(|arg| arg == "--hands-free");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
-        if app.direct || app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
+        if app.mic_test || app.direct || app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
@@ -503,4 +527,14 @@ fn hands_free_pause_requires_wake_to_resume() {
     assert!(!app.paused);
     app.hear(&ctx, "Баталж ажилла".into());
     assert!(!app.direct);
+}
+
+#[test]
+fn mic_test_is_read_only() {
+    let mut app = Dive { mic_test: true, direct: true, ..Default::default() };
+    for words in ["Тооны машинаа нээ", "Тийм гүйцэтгэ", "Дэлгэц хуваа", "Рэйни, дар"] {
+        app.hear(&Context::default(), words.into());
+        assert_eq!(app.transcript, words);
+        assert!(app.worker.is_none() && app.pending.is_none() && app.grid.is_none());
+    }
 }

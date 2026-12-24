@@ -3,7 +3,7 @@ use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Syn
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 use eframe::egui::Context;
 
-pub enum Event { Status(&'static str), Words(String), Error(String) }
+pub enum Event { Device(String), Level(f32), Status(&'static str), Words(String), Error(String) }
 pub struct Mic {
     pub events: Receiver<Event>,
     stop: Arc<AtomicBool>,
@@ -39,18 +39,24 @@ fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::Stre
 
 // Fixed 20 ms frames, 200 ms lookback, 700 ms trailing silence.
 #[derive(Default)]
-struct Gate { audio: Vec<f32>, voiced: usize, quiet: usize }
+struct Gate { floor: f32, level: f32, audio: Vec<f32>, voiced: usize, quiet: usize }
 impl Gate {
     fn feed(&mut self, frame: &[f32]) -> Option<Vec<f32>> {
         let rms = (frame.iter().map(|x| x*x).sum::<f32>() / frame.len() as f32).sqrt();
         self.audio.extend_from_slice(frame);
-        if rms > 0.012 { self.voiced += 1; self.quiet = 0; }
+        self.level = rms;
+        if self.voiced == 0 {
+            self.floor += (rms.min(0.025) - self.floor) * 0.025;
+        }
+        let threshold = (self.floor * 2.8).clamp(0.004, 0.045);
+        if rms > threshold { self.voiced += 1; self.quiet = 0; }
         else { self.quiet += 1; }
         if self.voiced == 0 && self.audio.len() > 3200 {
             self.audio.drain(..320);
         }
         if self.quiet >= 35 || self.audio.len() >= 160_000 {
             let old = std::mem::take(self);
+            self.floor = old.floor;
             if old.voiced >= 9 && old.quiet >= 35 { return Some(old.audio); }
         }
         None
@@ -66,6 +72,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
     let mut state = model.create_state()?;
     if stop.load(Ordering::Acquire) { return Ok(()); }
     let device = cpal::default_host().default_input_device().ok_or("Микрофон олдсонгүй.")?;
+    emit(Event::Device(device.name().unwrap_or_else(|_| "Windows microphone".into())));
     let supported = device.default_input_config()?;
     let cfg = supported.config();
     let rate = cfg.sample_rate.0 as u64;
@@ -80,6 +87,8 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
     let mut gate = Gate::default();
     let mut frame = Vec::with_capacity(320);
     let mut phase = 0u64;
+    let mut frames = 0;
+    let mut peak = 0.0_f32;
     stream.play()?;
     emit(Event::Status("Сонсож байна"));
     while !stop.load(Ordering::Acquire) {
@@ -96,8 +105,21 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()>
                 frame.push(sample);
                 if frame.len() < 320 { continue; }
                 let clip = gate.feed(&frame);
+                peak = peak.max(gate.level);
+                frames += 1;
+                if frames == 5 {
+                    emit(Event::Level((peak * 10.).clamp(0., 1.)));
+                    peak = 0.;
+                    frames = 0;
+                }
                 frame.clear();
-                if let Some(audio) = clip {
+                if let Some(mut audio) = clip {
+                    emit(Event::Level(0.0));
+                    let maximum = audio.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+                    if maximum > 0.0 && maximum < 0.4 {
+                        let gain = (0.4 / maximum).min(8.0);
+                        for x in &mut audio { *x *= gain; }
+                    }
                     emit(Event::Status("Яриа таньж байна…"));
                     let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
                     p.set_language(Some("mn"));
@@ -194,4 +216,13 @@ pub fn check_model() -> rainydive::Result<()> {
     params.set_n_threads(2);
     state.full(params, &vec![0.0f32; 32000])?;
     Ok(())
+}
+
+#[test]
+fn soft_signal_after_quiet_room() {
+    let mut gate = Gate::default();
+    for _ in 0..70 { assert!(gate.feed(&[0.0005;320]).is_none()); }
+    for _ in 0..20 { assert!(gate.feed(&[0.008;320]).is_none()); }
+    for _ in 0..34 { assert!(gate.feed(&[0.;320]).is_none()); }
+    assert!(gate.feed(&[0.;320]).is_some());
 }
