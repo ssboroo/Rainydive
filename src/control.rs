@@ -6,6 +6,7 @@ pub enum Action {
     Click(bool),
     Wheel(i32),
     Key(u16),
+    Dictate,
 }
 
 pub fn parse(text: &str) -> Option<Action> {
@@ -52,6 +53,7 @@ pub fn parse(text: &str) -> Option<Action> {
 
 pub struct Target {
     pub label: String,
+    #[cfg(windows)] content: String,
     #[cfg(windows)] action: Action,
     #[cfg(windows)] anchor: Anchor,
 }
@@ -75,11 +77,21 @@ mod native {
             if thread == 0 || pid == std::process::id() {
                 return Err("Удирдах программаа урд гаргаад дуугаар команд өгнө үү.".into());
             }
-            let child = if matches!(action, Action::Key(_)) {
+            let child = if matches!(action, Action::Key(_) | Action::Dictate) {
                 let mut info: GUITHREADINFO = std::mem::zeroed();
                 info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
                 if GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndFocus.is_null() {
                     return Err("Гарын оролтын талбар тодорхойгүй байна.".into());
+                }
+                if action == Action::Dictate {
+                    let mut class = [0u16; 128];
+                    let n = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), class.len() as i32);
+                    let name = String::from_utf16_lossy(&class[..n as usize]).to_ascii_lowercase();
+                    let style = GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32;
+                    // ES_PASSWORD and ES_READONLY. Refuse custom controls with unknown semantics.
+                    if !(name == "edit" || name.starts_with("richedit")) || style & (0x20 | 0x800) != 0 {
+                        return Err("Notepad эсвэл энгийн Edit/RichEdit талбар сонгоно уу.".into());
+                    }
                 }
                 info.hwndFocus
             } else {
@@ -102,7 +114,10 @@ mod native {
         let n = unsafe { GetWindowTextW(anchor.window as _,buf.as_mut_ptr(),256) };
         if n <= 0 { return Err("Цонхны нэр тодорхойгүй байна.".into()); }
         let label = format!("{} · {}", text, String::from_utf16_lossy(&buf[..n as usize]));
-        Ok(Target { label, anchor, action })
+        let (label, content) = if action == Action::Dictate {
+            (format!("Бичих · {}\n{}", String::from_utf16_lossy(&buf[..n as usize]), text), text.to_owned())
+        } else { (label, String::new()) };
+        Ok(Target { label, anchor, action, content })
     }
 
     pub fn apply(target: Target) -> Result<String> {
@@ -116,6 +131,25 @@ mod native {
             }
             let mut events: [INPUT;2] = std::mem::zeroed();
             let count = match target.action {
+                Action::Dictate => {
+                    crate::dictation::validate(&target.content)?;
+                    let mut batch = Vec::with_capacity(target.content.len() * 2);
+                    for unit in target.content.encode_utf16() {
+                        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+                            let mut e: INPUT = std::mem::zeroed();
+                            e.r#type = INPUT_KEYBOARD;
+                            e.Anonymous.ki.wScan = unit;
+                            e.Anonymous.ki.dwFlags = flags;
+                            batch.push(e);
+                        }
+                    }
+                    let size = std::mem::size_of::<INPUT>() as i32;
+                    let count = batch.len() as u32;
+                    if SendInput(count, batch.as_ptr(), size) != count {
+                        return Err("Текст дутуу орсон байж болно. Дахин бичүүлэхээс өмнө шалгана уу.".into());
+                    }
+                    return Ok("Текст илгээлээ. Бичсэнээ шалгана уу.".into());
+                }
                 Action::Move(dx,dy) => {
                     let (x,y) = target.anchor.point.ok_or("Заагч алга.")?;
                     if SetCursorPos(x.saturating_add(dx),y.saturating_add(dy)) == 0 {

@@ -2,6 +2,7 @@
 mod voice;
 mod window;
 mod control;
+mod dictation;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
@@ -16,6 +17,11 @@ enum Plan { Control(control::Target), App { task: Task, dir: PathBuf, files: Vec
 type Reply = (String, Option<Plan>);
 
 fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
+    if let Some(text) = dictation::payload(&input) {
+        dictation::validate(text)?;
+        let target = control::select(control::Action::Dictate, text)?;
+        return Ok((target.label.clone(), Some(Plan::Control(target))));
+    }
     if let Some(action) = control::parse(&input) {
         let target = control::select(action, &input)?;
         return Ok((target.label.clone(), Some(Plan::Control(target))));
@@ -106,7 +112,7 @@ impl Dive {
             return;
         }
         let waiting = self.awake_until.take().is_some_and(|end| Instant::now() < end);
-        if self.pending.is_some() && voice::negative(&words) {
+        if self.pending.is_some() && dictation::payload(&words).is_none() && voice::negative(&words) {
             self.pending = None;
             self.deadline = None;
             self.message = "Үйлдлийг цуцаллаа.".into();
@@ -134,7 +140,7 @@ impl Dive {
         let input = if control == Speech::Repeat { self.previous.clone() } else { words };
         if input.is_empty() { return; }
         self.input.clone_from(&input);
-        self.previous.clone_from(&input);
+        if dictation::payload(&input).is_none() { self.previous.clone_from(&input); } else { self.previous.clear(); }
         let dir = self.folder.clone().unwrap_or_else(directory);
         self.run(ctx, move || prepare(input, dir));
     }
@@ -294,7 +300,7 @@ impl eframe::App for Dive {
                 });
                 if submit && !self.input.trim().is_empty() {
                     let text = self.input.clone();
-                    self.previous.clone_from(&text);
+                    if dictation::payload(&text).is_none() { self.previous.clone_from(&text); } else { self.previous.clear(); }
                     let dir = self.folder.clone().unwrap_or_else(directory);
                     self.run(ctx, move || prepare(text, dir));
                 }
@@ -365,5 +371,12 @@ mod tests {
         app.deadline = Some(Instant::now() - Duration::from_secs(1));
         app.hear(&Context::default(), "Тийм гүйцэтгэ".into());
         assert!(app.worker.is_none() && app.pending.is_none());
+    }
+}
+
+#[test]
+fn invalid_dictation_never_reaches_planner() {
+    for text in ["Бич", "бич: ", "бич: Нэг\nЭнтер дар", "BICH: a\tb"] {
+        assert!(prepare(text.to_owned(), PathBuf::new()).is_err());
     }
 }
