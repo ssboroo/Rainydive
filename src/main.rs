@@ -3,6 +3,7 @@ mod voice;
 mod window;
 mod control;
 mod dictation;
+mod handsfree;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
@@ -76,6 +77,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    direct: bool, paused: bool,
     wake_only: bool, awake_until: Option<Instant>,
     mic: Option<Mic>, mic_status: String, deadline: Option<Instant>,
     folder: Option<PathBuf>, previous: String,
@@ -84,7 +86,14 @@ struct Dive {
 }
 
 impl Dive {
+    fn reset_prompt(&mut self) {
+        self.pending = None;
+        self.deadline = None;
+        self.awake_until = None;
+    }
+
     fn toggle_mic(&mut self, ctx: &Context) {
+        self.paused = false;
         self.awake_until = None;
         self.pending = None;
         self.deadline = None;
@@ -102,6 +111,21 @@ impl Dive {
         let words = called.unwrap_or(words);
         let control = voice::classify(&words);
         if control == Speech::Off { self.toggle_mic(ctx); return; }
+        use handsfree::Mode;
+        let mode = handsfree::mode(&words);
+        if self.paused {
+            if addressed && mode == Some(Mode::Resume) {
+                self.paused = false;
+                self.message = "Үргэлжлүүлж байна.".into();
+            }
+            return;
+        }
+        if mode == Some(Mode::Pause) {
+            self.paused = true;
+            self.reset_prompt();
+            self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
+            return;
+        }
         if self.worker.is_some() { return; }
         if addressed && words.is_empty() {
             self.pending = None;
@@ -120,6 +144,18 @@ impl Dive {
         }
         if self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
             !(control == Speech::Confirm && self.deadline.is_some()) { return; }
+        if let Some(mode) = mode {
+            self.reset_prompt();
+            match mode {
+                Mode::Help => self.message = handsfree::HELP.into(),
+                Mode::Review => {
+                    self.direct = false;
+                    self.message = "Үйлдэл бүрийг батална.".into();
+                }
+                _ => {}
+            }
+            return;
+        }
         if control == Speech::Cancel {
             self.pending = None;
             self.deadline = None;
@@ -142,7 +178,14 @@ impl Dive {
         self.input.clone_from(&input);
         if dictation::payload(&input).is_none() { self.previous.clone_from(&input); } else { self.previous.clear(); }
         let dir = self.folder.clone().unwrap_or_else(directory);
-        self.run(ctx, move || prepare(input, dir));
+        let immediate = self.direct && handsfree::direct(&input);
+        self.run(ctx, move || {
+            let (message, plan) = prepare(input, dir)?;
+            match plan {
+                Some(p) if immediate => execute(p),
+                other => Ok((message, other)),
+            }
+        });
     }
 
     fn poll_voice(&mut self, ctx: &Context) {
@@ -198,6 +241,10 @@ impl eframe::App for Dive {
         if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.message, self.pending) = reply;
             self.worker = None;
+            if self.paused {
+                self.reset_prompt();
+                self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
+            }
             if self.pending.is_some() && self.mic.is_some() {
                 self.deadline = Some(Instant::now() + Duration::from_secs(30));
                 ctx.request_repaint_after(Duration::from_secs(30));
@@ -257,7 +304,9 @@ impl eframe::App for Dive {
                     self.pending = None;
                     self.deadline = None;
                 }
-                ui.label(RichText::new(&self.mic_status).color(MUTE));
+                if ui.checkbox(&mut self.direct, "Шууд горим").changed() { self.reset_prompt(); }
+                let status = if self.paused { "Түр зогссон · Микрофон асаалттай" } else { self.mic_status.as_str() };
+                ui.label(RichText::new(status).color(MUTE));
             });
             if self.deadline.is_some() {
                 ui.label(RichText::new("«Тийм гүйцэтгэ» эсвэл «Цуцал» гэж хэлнэ үү · 30 сек").color(BLUE));
@@ -338,8 +387,9 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut app = Dive { focus:true, ..Default::default() };
+        app.direct = std::env::args_os().any(|arg| arg == "--hands-free");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
-        if app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
+        if app.direct || app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
@@ -379,4 +429,19 @@ fn invalid_dictation_never_reaches_planner() {
     for text in ["Бич", "бич: ", "бич: Нэг\nЭнтер дар", "BICH: a\tb"] {
         assert!(prepare(text.to_owned(), PathBuf::new()).is_err());
     }
+}
+
+#[test]
+fn hands_free_pause_requires_wake_to_resume() {
+    let mut app = Dive { direct:true, ..Default::default() };
+    let ctx = Context::default();
+    app.hear(&ctx, "Түр зогс.".into());
+    assert!(app.paused);
+    app.hear(&ctx, "Таб дар".into());
+    app.hear(&ctx, "Үргэлжлүүл".into());
+    assert!(app.paused && app.worker.is_none());
+    app.hear(&ctx, "Рэйни, үргэлжлүүл!".into());
+    assert!(!app.paused);
+    app.hear(&ctx, "Баталж ажилла".into());
+    assert!(!app.direct);
 }
