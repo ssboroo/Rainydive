@@ -148,3 +148,23 @@ fn voice_controls() {
     for _ in 0..34 { assert!(g.feed(&[0.;320]).is_none()); }
     assert!(g.feed(&[0.;320]).is_some());
 }
+
+// Return the command after a whole wake word. Empty means wait for one phrase.
+pub fn wake(text: &str) -> Option<String> {
+    let lower = text.trim().to_lowercase();
+    let separator = |c:char| c.is_whitespace() || matches!(c, ',' | '.' | '!' | ':' | '-' | '—');
+    let name = lower.split(separator).next()?;
+    if !matches!(name, "рэйни" | "рейни" | "рэйний" | "рэйни́" | "rainy" | "reini") {
+        return None;
+    }
+    Some(lower[name.len()..].trim_start_matches(separator).to_owned())
+}
+
+#[test]
+fn wake_prefix() {
+    assert_eq!(wake("Рэйни, цонхоо хураа."), Some("цонхоо хураа.".into()));
+    assert_eq!(wake("Rainy!"), Some(String::new()));
+    assert_eq!(wake("Рейни тооны машин нээ"), Some("тооны машин нээ".into()));
+    assert_eq!(wake("Рэйнигийн команд"), None);
+    assert_eq!(wake("би рэйни гэж хэлсэн"), None);
+}

@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod voice;
+mod window;
 use voice::{Event as VoiceEvent, Mic, Speech};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
@@ -10,10 +11,14 @@ const BLUE: Color32 = Color32::from_rgb(43, 83, 222);
 const INK: Color32 = Color32::from_rgb(22, 33, 63);
 const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
-struct Plan { task: Task, dir: PathBuf, files: Vec<PathBuf> }
+enum Plan { App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
 type Reply = (String, Option<Plan>);
 
 fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
+    if let Some(change) = window::parse(&input) {
+        let target = window::select(change)?;
+        return Ok((target.label.clone(), Some(Plan::Window(target))));
+    }
     let task = intent::parse(&input, std::env::var("RAINY_AI").as_deref() == Ok("1"));
 
     let mut msg = task.label().to_owned();
@@ -38,16 +43,20 @@ fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
             msg.push_str("\nRainydive-report.xlsx • Зөвхөн утгыг хуулна.");
         }
     }
-    Ok((msg, Some(Plan { task, dir, files })))
+    Ok((msg, Some(Plan::App { task, dir, files })))
 }
 
 fn execute(plan: Plan) -> rainydive::Result<Reply> {
-    let result = if plan.task == Task::Merge {
-        let path = plan.dir.join("Rainydive-report.xlsx");
-        let count = merge(&plan.files, &path)?;
+    let (task, dir, files) = match plan {
+        Plan::Window(target) => return Ok((window::apply(target)?, None)),
+        Plan::App { task, dir, files } => (task, dir, files),
+    };
+    let result = if task == Task::Merge {
+        let path = dir.join("Rainydive-report.xlsx");
+        let count = merge(&files, &path)?;
         format!("{count} мөр хадгаллаа.\n{}", path.display())
     } else {
-        launch(plan.task, &plan.dir)?;
+        launch(task, &dir)?;
         "Нээх хүсэлт илгээлээ.".to_owned()
     };
     Ok((result, None))
@@ -55,6 +64,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    wake_only: bool, awake_until: Option<Instant>,
     mic: Option<Mic>, mic_status: String, deadline: Option<Instant>,
     folder: Option<PathBuf>, previous: String,
     input: String, message: String, pending: Option<Plan>,
@@ -63,6 +73,7 @@ struct Dive {
 
 impl Dive {
     fn toggle_mic(&mut self, ctx: &Context) {
+        self.awake_until = None;
         self.pending = None;
         self.deadline = None;
         if self.mic.take().is_some() {
@@ -74,9 +85,23 @@ impl Dive {
     }
 
     fn hear(&mut self, ctx: &Context, words: String) {
+        let called = voice::wake(&words);
+        let addressed = called.is_some();
+        let words = called.unwrap_or(words);
         let control = voice::classify(&words);
         if control == Speech::Off { self.toggle_mic(ctx); return; }
         if self.worker.is_some() { return; }
+        if addressed && words.is_empty() {
+            self.pending = None;
+            self.deadline = None;
+            self.awake_until = Some(Instant::now() + Duration::from_secs(12));
+            ctx.request_repaint_after(Duration::from_secs(12));
+            self.message = "Командаа хэлнэ үү.".into();
+            return;
+        }
+        let waiting = self.awake_until.take().is_some_and(|end| Instant::now() < end);
+        if self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
+            !(control == Speech::Confirm && self.deadline.is_some()) { return; }
         if control == Speech::Cancel {
             self.pending = None;
             self.deadline = None;
@@ -124,6 +149,7 @@ impl Dive {
     fn run(&mut self, ctx: &Context, work: impl FnOnce() -> rainydive::Result<Reply> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.deadline = None;
+        self.awake_until = None;
         self.worker = Some(rx);
         self.pending = None;
         self.message = "Ажиллаж байна…".into();
@@ -146,6 +172,10 @@ fn action(text: &str) -> impl Widget + '_ {
 impl eframe::App for Dive {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.key_pressed(Key::F8)) { self.toggle_mic(ctx); }
+        if self.awake_until.is_some_and(|end| Instant::now() >= end) {
+            self.awake_until = None;
+            self.message.clear();
+        }
         self.poll_voice(ctx);
         if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.message, self.pending) = reply;
@@ -164,6 +194,7 @@ impl eframe::App for Dive {
         let idle = self.worker.is_none();
         if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.pending = None;
+            self.awake_until = None;
             self.input.clear();
             self.message.clear();
             self.focus = true;
@@ -203,6 +234,11 @@ impl eframe::App for Dive {
             ui.horizontal_wrapped(|ui| {
                 let title = if self.mic.is_some() { "Микрофон унтраах · F8" } else { "Ярих · F8" };
                 if ui.add(action(title)).clicked() { self.toggle_mic(ctx); }
+                if ui.checkbox(&mut self.wake_only, "«Рэйни» гэж дуудах").changed() {
+                    self.awake_until = None;
+                    self.pending = None;
+                    self.deadline = None;
+                }
                 ui.label(RichText::new(&self.mic_status).color(MUTE));
             });
             if self.deadline.is_some() {
@@ -284,9 +320,38 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut app = Dive { focus:true, ..Default::default() };
-        if std::env::args_os().any(|arg| arg == "--voice") {
+        app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
+        if app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_mode_ignores_background_commands() {
+        let mut app = Dive { wake_only: true, ..Default::default() };
+        let ctx = Context::default();
+        app.hear(&ctx, "Тооны машинаа нээ".into());
+        assert!(app.worker.is_none());
+        app.hear(&ctx, "Рэйни!".into());
+        assert!(app.awake_until.is_some());
+        app.hear(&ctx, "Цуцал".into());
+        assert!(app.awake_until.is_none());
+        app.hear(&ctx, "Цонхоо хураа".into());
+        assert!(app.worker.is_none());
+    }
+
+    #[test]
+    fn late_confirmation_cannot_launch() {
+        let mut app = Dive { wake_only: true, ..Default::default() };
+        app.pending = Some(Plan::App { task: Task::Calculator, dir: PathBuf::new(), files: vec![] });
+        app.deadline = Some(Instant::now() - Duration::from_secs(1));
+        app.hear(&Context::default(), "Тийм гүйцэтгэ".into());
+        assert!(app.worker.is_none() && app.pending.is_none());
+    }
 }
