@@ -1,4 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod voice;
+use voice::{Event as VoiceEvent, Mic, Speech};
+use std::time::{Duration, Instant};
 use eframe::egui::{self, *};
 use rainydive::{directory, documents, launch, merge, intent::{self, Task}};
 use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
@@ -52,14 +55,75 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    mic: Option<Mic>, mic_status: String, deadline: Option<Instant>,
     folder: Option<PathBuf>, previous: String,
     input: String, message: String, pending: Option<Plan>,
     worker: Option<Receiver<Reply>>, focus: bool,
 }
 
 impl Dive {
+    fn toggle_mic(&mut self, ctx: &Context) {
+        self.pending = None;
+        self.deadline = None;
+        if self.mic.take().is_some() {
+            self.mic_status = "Микрофон унтарсан".into();
+        } else {
+            self.mic_status = "Ачаалж байна…".into();
+            self.mic = Some(Mic::start(ctx.clone()));
+        }
+    }
+
+    fn hear(&mut self, ctx: &Context, words: String) {
+        let control = voice::classify(&words);
+        if control == Speech::Off { self.toggle_mic(ctx); return; }
+        if self.worker.is_some() { return; }
+        if control == Speech::Cancel {
+            self.pending = None;
+            self.deadline = None;
+            self.message = "Цуцаллаа.".into();
+            return;
+        }
+        if control == Speech::Confirm {
+            if self.deadline.take().is_some_and(|until| Instant::now() < until) {
+                if let Some(plan) = self.pending.take() {
+                    self.run(ctx, move || execute(plan));
+                    return;
+                }
+            }
+            self.message = "Батлах дуут хүсэлт алга.".into();
+            self.pending = None;
+            return;
+        }
+        let input = if control == Speech::Repeat { self.previous.clone() } else { words };
+        if input.is_empty() { return; }
+        self.input.clone_from(&input);
+        self.previous.clone_from(&input);
+        let dir = self.folder.clone().unwrap_or_else(directory);
+        self.run(ctx, move || prepare(input, dir));
+    }
+
+    fn poll_voice(&mut self, ctx: &Context) {
+        while let Some(mic) = &self.mic {
+            match mic.events.try_recv() {
+                Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
+                Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
+                Err(mpsc::TryRecvError::Empty) => break,
+                other => {
+                    self.mic_status = match other {
+                        Ok(VoiceEvent::Error(e)) => e,
+                        _ => "Микрофон зогслоо.".into(),
+                    };
+                    self.mic = None;
+                    self.pending = None;
+                    self.deadline = None;
+                }
+            }
+        }
+    }
+
     fn run(&mut self, ctx: &Context, work: impl FnOnce() -> rainydive::Result<Reply> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
+        self.deadline = None;
         self.worker = Some(rx);
         self.pending = None;
         self.message = "Ажиллаж байна…".into();
@@ -81,9 +145,21 @@ fn action(text: &str) -> impl Widget + '_ {
 
 impl eframe::App for Dive {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(Key::F8)) { self.toggle_mic(ctx); }
+        self.poll_voice(ctx);
         if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.message, self.pending) = reply;
             self.worker = None;
+            if self.pending.is_some() && self.mic.is_some() {
+                self.deadline = Some(Instant::now() + Duration::from_secs(30));
+                ctx.request_repaint_after(Duration::from_secs(30));
+            }
+        }
+        if self.pending.is_none() { self.deadline = None; }
+        if self.deadline.is_some_and(|until| Instant::now() >= until) {
+            self.pending = None;
+            self.deadline = None;
+            self.message = "Батлах хугацаа дууслаа. Командаа дахин хэлнэ үү.".into();
         }
         let idle = self.worker.is_none();
         if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -123,7 +199,16 @@ impl eframe::App for Dive {
                     ui.label(RichText::new(if self.pending.is_some() {"Баталгаажуулах"} else if idle {"Бэлэн"} else {"Ажиллаж байна"}).color(MUTE));
                 });
             });
-            ui.add_space(20.);
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                let title = if self.mic.is_some() { "Микрофон унтраах · F8" } else { "Ярих · F8" };
+                if ui.add(action(title)).clicked() { self.toggle_mic(ctx); }
+                ui.label(RichText::new(&self.mic_status).color(MUTE));
+            });
+            if self.deadline.is_some() {
+                ui.label(RichText::new("«Тийм гүйцэтгэ» эсвэл «Цуцал» гэж хэлнэ үү · 30 сек").color(BLUE));
+            }
+            ui.add_space(8.);
             ui.add_enabled_ui(idle, |ui| {
                 ui.horizontal(|ui| {
                     let path = self.folder.clone().unwrap_or_else(directory);
@@ -186,7 +271,7 @@ impl eframe::App for Dive {
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([590.,390.]).with_min_inner_size([450.,380.]),
+        viewport: ViewportBuilder::default().with_inner_size([610.,490.]).with_min_inner_size([470.,470.]),
         ..Default::default()
     };
     eframe::run_native("Rainydive", options, Box::new(|cc| {
@@ -198,6 +283,10 @@ fn main() -> eframe::Result<()> {
             fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0,"Segoe".into());
             cc.egui_ctx.set_fonts(fonts);
         }
-        Ok(Box::new(Dive { focus:true, ..Default::default() }))
+        let mut app = Dive { focus:true, ..Default::default() };
+        if std::env::args_os().any(|arg| arg == "--voice") {
+            app.toggle_mic(&cc.egui_ctx);
+        }
+        Ok(Box::new(app))
     }))
 }

@@ -1,0 +1,150 @@
+use cpal::{traits::{DeviceTrait, HostTrait, StreamTrait}, SampleFormat, SizedSample};
+use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender}}, time::Duration};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use eframe::egui::Context;
+
+pub enum Event { Status(&'static str), Words(String), Error(String) }
+pub struct Mic {
+    pub events: Receiver<Event>,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Mic {
+    fn drop(&mut self) { self.stop.store(true, Ordering::Release); }
+}
+
+impl Mic {
+    pub fn start(ctx: Context) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (send, events) = mpsc::channel();
+        std::thread::spawn(move || {
+            let emit = |event| { let _ = send.send(event); ctx.request_repaint(); };
+            if let Err(e) = listen(flag, &emit) { emit(Event::Error(e.to_string())); }
+        });
+        Self { events, stop }
+    }
+}
+
+fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::StreamConfig,
+    send: SyncSender<Vec<f32>>, convert: fn(T) -> f32, stop: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    let channels = cfg.channels as usize;
+    dev.build_input_stream(cfg, move |samples: &[T], _| {
+        if stop.load(Ordering::Acquire) { return; }
+        let mono = samples.chunks_exact(channels).map(|frame|
+            frame.iter().copied().map(convert).sum::<f32>() / channels as f32).collect();
+        let _ = send.try_send(mono);
+    }, move |_| failed.store(true, Ordering::Release), None)
+}
+
+// Fixed 20 ms frames, 200 ms lookback, 700 ms trailing silence.
+#[derive(Default)]
+struct Gate { audio: Vec<f32>, voiced: usize, quiet: usize }
+impl Gate {
+    fn feed(&mut self, frame: &[f32]) -> Option<Vec<f32>> {
+        let rms = (frame.iter().map(|x| x*x).sum::<f32>() / frame.len() as f32).sqrt();
+        self.audio.extend_from_slice(frame);
+        if rms > 0.012 { self.voiced += 1; self.quiet = 0; }
+        else { self.quiet += 1; }
+        if self.voiced == 0 && self.audio.len() > 3200 {
+            self.audio.drain(..320);
+        }
+        if self.quiet >= 35 || self.audio.len() >= 160_000 {
+            let old = std::mem::take(self);
+            if old.voiced >= 9 && old.quiet >= 35 { return Some(old.audio); }
+        }
+        None
+    }
+}
+
+fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event)) -> rainydive::Result<()> {
+    let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
+        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-small.bin"));
+    if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
+    emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
+    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
+    let mut state = model.create_state()?;
+    if stop.load(Ordering::Acquire) { return Ok(()); }
+    let device = cpal::default_host().default_input_device().ok_or("Микрофон олдсонгүй.")?;
+    let supported = device.default_input_config()?;
+    let cfg = supported.config();
+    let rate = cfg.sample_rate.0 as u64;
+    let (tx, rx) = mpsc::sync_channel(24);
+    let failed = Arc::new(AtomicBool::new(false));
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => capture(&device,&cfg,tx,|v:f32| v,stop.clone(),failed.clone()),
+        SampleFormat::I16 => capture(&device,&cfg,tx,|v:i16| v as f32 / 32768.,stop.clone(),failed.clone()),
+        SampleFormat::U16 => capture(&device,&cfg,tx,|v:u16| v as f32 / 32768. - 1.,stop.clone(),failed.clone()),
+        _ => return Err("Микрофоны аудио формат дэмжигдэхгүй байна.".into()),
+    }?;
+    let mut gate = Gate::default();
+    let mut frame = Vec::with_capacity(320);
+    let mut phase = 0u64;
+    stream.play()?;
+    emit(Event::Status("Сонсож байна"));
+    while !stop.load(Ordering::Acquire) {
+        if failed.load(Ordering::Acquire) { return Err("Микрофоны холболт тасарлаа.".into()); }
+        let chunk = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err("Микрофон салсан байна.".into()),
+        };
+        'chunk: for sample in chunk {
+            phase += 16000;
+            while phase >= rate {
+                phase -= rate;
+                frame.push(sample);
+                if frame.len() < 320 { continue; }
+                let clip = gate.feed(&frame);
+                frame.clear();
+                if let Some(audio) = clip {
+                    emit(Event::Status("Яриа таньж байна…"));
+                    let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+                    p.set_language(Some("mn"));
+                    p.set_translate(false);
+                    p.set_no_context(true);
+                    p.set_print_progress(false);
+                    p.set_print_realtime(false);
+                    p.set_print_timestamps(false);
+                    p.set_n_threads(std::thread::available_parallelism().map_or(2, |n| n.get().min(6)) as i32);
+                    state.full(p, &audio)?;
+                    if stop.load(Ordering::Acquire) { return Ok(()); }
+                    let mut text = String::new();
+                    for segment in state.as_iter() { text.push_str(segment.to_str_lossy()?.as_ref()); }
+                    while rx.try_recv().is_ok() {}
+                    if !text.trim().is_empty() { emit(Event::Words(text.trim().to_owned())); }
+                    emit(Event::Status("Сонсож байна"));
+                    break 'chunk;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Speech { Off, Cancel, Confirm, Repeat, Command }
+pub fn classify(s: &str) -> Speech {
+    let lower = s.to_lowercase();
+    match lower.trim_matches(|c:char| c.is_whitespace() || matches!(c,'.'|','|'!')) {
+        "микрофон унтраа" | "микрофоноо унтраа" | "сонсохоо боль" => Speech::Off,
+        "цуцал" | "боль" | "үгүй" | "зогс" | "цуцлах" => Speech::Cancel,
+        "тийм гүйцэтгэ" | "баталж байна" | "тийм, гүйцэтгэ" => Speech::Confirm,
+        "дахин давт" | "өмнөх команд" => Speech::Repeat,
+        _ => Speech::Command,
+    }
+}
+
+#[test]
+fn voice_controls() {
+    assert_eq!(classify("Тийм, гүйцэтгэ."), Speech::Confirm);
+    assert_eq!(classify("Тийм гүйцэтгэ үү?"), Speech::Command);
+    assert_eq!(classify("Баталж байна гэж хэлээгүй"), Speech::Command);
+    assert_eq!(classify("Зогс!"), Speech::Cancel);
+    assert_eq!(classify("Сонсохоо боль."), Speech::Off);
+    let mut g = Gate::default();
+    for _ in 0..100 { assert!(g.feed(&[0.;320]).is_none()); }
+    for _ in 0..15 { assert!(g.feed(&[0.1;320]).is_none()); }
+    for _ in 0..34 { assert!(g.feed(&[0.;320]).is_none()); }
+    assert!(g.feed(&[0.;320]).is_some());
+}

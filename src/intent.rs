@@ -29,7 +29,10 @@ impl Task {
 
 pub fn parse(input: &str, ai: bool) -> Task {
     use Task::*;
-    let lower = input.to_lowercase();
+    let lower = input.to_lowercase()
+        .replace("пи ди эф", "pdf").replace("пи ди еф", "pdf")
+        .replace("пэ дэ эф", "pdf").replace("ноут пад", "notepad")
+        .replace("ноут пэд", "notepad").replace("таск менежер", "taskmgr");
     let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty()).collect();
     let has = |keys: &str| keys.split_whitespace().any(|k| words.contains(&k));
@@ -37,7 +40,7 @@ pub fn parse(input: &str, ai: bool) -> Task {
     if stem("битгий bitgii цуцал tsutsal зогсо zogsoo") || has("бүү битгий boli боль stop cancel зогс цуцал bolio bitgii buu no not dont never хэрэггүй hereggui больё") ||
         words.iter().any(|w| ["гүй","gui","гүи"].iter().any(|s| w.ends_with(*s))) { return Stop; }
     if lower.contains("don't") || lower.contains("don’t") || has("үү уу вэ бэ uu ve be эсвэл esvel") || words.is_empty() || input.contains('?') || stem("устга арилга delete remove ustga arilga илгээ yavuul send яаж yaj хэрхэн herhen how дараа daraa") { return Ask; }
-    let pdf = stem("pdf пдф пидиеф");
+    let pdf = stem("pdf пдф пидиеф пидиэф");
     let word = stem("word docx ворд");
     let images = stem("зураг зургу zurag zurgu photo image");
     let paint = stem("paint пэйнт пэинт");
@@ -45,7 +48,7 @@ pub fn parse(input: &str, ai: bool) -> Task {
         (has("ажлын ajliin") && stem("менежер menejer"));
     let excel = stem("excel exel эксел эксэл эксель хүснэгт husnegt xlsx xls eksel");
     let calc = (has("тооны toony toonii tooni") && stem("машин mashin")) || stem("calc тоолуур тооцоолуур tootsooluur калькулятор");
-    let notes = stem("notepad ноүтпад нотепад тэмдэглэл temdeglel");
+    let notes = stem("notepad ноүтпад ноутпад ноутпэд нотепад тэмдэглэл temdeglel");
     let folder = stem("татсан таталт download tatsan tatalt хавтас folder havtas");
     let merge = (has("нэг neg") && stem("файл file") && stem("болго bolgo")) || stem("нэгт нэгтгэ нийлүүл цуглуул negt niiluul tsugluul merge combine");
     let list = stem("жагса үзүүл uzuul үзье харуул хай олж jagsaa haruul hai olj list show") || has("ол ol");
@@ -126,6 +129,11 @@ fn mongolian_commands() {
         ("pdf болон excel харуул", Ask),
         ("PDF файлыг нэгтгэ", Ask),
         ("зураг устга", Ask),
+        ("Пи ди эф файлуудыг харуул.", Pdf),
+        ("Ноут пэд нээгээд өг.", Notes),
+        ("Эксэль файлуудыг нэгтгээрэй.", Merge),
+        ("Таск менежерээ нээ.", Processes),
+        ("Пи ди эф битгий харуул.", Stop),
         ("excel", Ask),
         ("", Ask)
     ] { assert_eq!(parse(text, false), expected, "{text}"); }
