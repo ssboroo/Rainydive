@@ -1,0 +1,120 @@
+{"source":"Microphone","target":"Микрофон","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Microphone off","target":"Микрофон унтарсан","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Microphone on","target":"Микрофон асаалттай","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Test microphone","target":"Микрофон шалгах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Select microphone","target":"Микрофон сонгох","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Microphone access","target":"Микрофон ашиглах эрх","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Allow microphone access","target":"Микрофон ашиглахыг зөвшөөрөх","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"No microphone detected","target":"Микрофон илэрсэнгүй","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Input device","target":"Оролтын төхөөрөмж","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Output device","target":"Гаралтын төхөөрөмж","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Default device","target":"Үндсэн төхөөрөмж","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"System default","target":"Системийн үндсэн тохиргоо","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Input level","target":"Оролтын түвшин","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Input volume","target":"Оролтын дууны хэмжээ","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Output volume","target":"Гаралтын дууны хэмжээ","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Mute","target":"Дуу хаах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Unmute","target":"Дуу нээх","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Noise suppression","target":"Шуугиан дарах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Sample rate","target":"Дээж авах давтамж","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Audio settings","target":"Дууны тохиргоо","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Start recording","target":"Бичлэг эхлүүлэх","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Stop recording","target":"Бичлэг зогсоох","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Pause recording","target":"Бичлэг түр зогсоох","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Resume recording","target":"Бичлэг үргэлжлүүлэх","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Play recording","target":"Бичлэг тоглуулах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Save recording","target":"Бичлэг хадгалах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Delete recording","target":"Бичлэг устгах","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Recording duration","target":"Бичлэгийн үргэлжлэх хугацаа","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"No sound detected","target":"Дуу илэрсэнгүй","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Playback speed","target":"Тоглуулах хурд","domain":"audio","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Voice control","target":"Дуут удирдлага","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Speech recognition","target":"Яриа таних","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Voice command","target":"Дуут команд","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Say your command.","target":"Командаа хэлнэ үү.","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Listening…","target":"Сонсож байна…","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Start listening","target":"Сонсож эхлэх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Stop listening","target":"Сонсохоо зогсоох","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Command not recognized","target":"Командыг таньсангүй","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Repeat the command","target":"Командаа давтаж хэлнэ үү","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Command history","target":"Командын түүх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Available commands","target":"Боломжтой командууд","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Wake word","target":"Идэвхжүүлэх үг","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Recognition language","target":"Яриа таних хэл","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Language model","target":"Хэлний загвар","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Download model","target":"Загвар татах","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Load model","target":"Загвар ачаалах","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Model not found","target":"Загвар олдсонгүй","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Offline recognition","target":"Интернэтгүй үед яриа таних","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Dictation","target":"Хэлж бичүүлэх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Start dictation","target":"Хэлж бичүүлж эхлэх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Stop dictation","target":"Хэлж бичүүлэхээ зогсоох","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Confirm action","target":"Үйлдлийг батлах","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Confirmation timed out","target":"Батлах хугацаа дууслаа","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Action cancelled.","target":"Үйлдлийг цуцаллаа.","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Pause voice control","target":"Дуут удирдлагыг түр зогсоох","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Resume voice control","target":"Дуут удирдлагыг үргэлжлүүлэх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Add command","target":"Команд нэмэх","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Edit command","target":"Команд засах","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Delete command","target":"Команд устгах","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Voice settings","target":"Дуут удирдлагын тохиргоо","domain":"voice","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Main window","target":"Үндсэн цонх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Floating window","target":"Хөвөгч цонх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Compact mode","target":"Жижиг горим","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Dark mode","target":"Бараан горим","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Light mode","target":"Цайвар горим","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Always on top","target":"Бусад цонхны дээр байнга харуулах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Minimize","target":"Цонх хураах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Maximize","target":"Цонх томруулах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Close window","target":"Цонх хаах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Switch windows","target":"Цонх хооронд шилжих","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Show desktop","target":"Ажлын дэлгэц харуулах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Full screen","target":"Бүтэн дэлгэц","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Exit full screen","target":"Бүтэн дэлгэцийн горимоос гарах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Pointer","target":"Заагч","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Click","target":"Товших","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Double-click","target":"Хоёр товших","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Right-click","target":"Баруун товчоор товших","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Scroll up","target":"Дээш гүйлгэх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Scroll down","target":"Доош гүйлгэх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Show grid","target":"Тор харуулах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Hide grid","target":"Тор нуух","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Zoom in","target":"Томруулах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Zoom out","target":"Жижигрүүлэх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Keyboard shortcuts","target":"Гарын товчлолууд","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Open calculator","target":"Тооны машин нээх","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Take a screenshot","target":"Дэлгэцийн зураг авах","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Lock screen","target":"Дэлгэц түгжих","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Screen resolution","target":"Дэлгэцийн нягтрал","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Display settings","target":"Дэлгэцийн тохиргоо","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Mouse sensitivity","target":"Хулганы мэдрэмж","domain":"desktop","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Open folder","target":"Хавтас нээх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"New folder","target":"Шинэ хавтас","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Select folder","target":"Хавтас сонгох","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Rename folder","target":"Хавтасны нэрийг өөрчлөх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Delete folder","target":"Хавтас устгах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Folder not found","target":"Хавтас олдсонгүй","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"File name","target":"Файлын нэр","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"File size","target":"Файлын хэмжээ","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"File type","target":"Файлын төрөл","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"File path","target":"Файлын зам","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Open file","target":"Файл нээх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Select files","target":"Файл сонгох","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Copy path","target":"Замыг хуулах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Move to folder","target":"Хавтас руу зөөх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Show hidden files","target":"Нууц файлуудыг харуулах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Recent files","target":"Сүүлд ашигласан файлууд","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Empty folder","target":"Хоосон хавтас","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"File already exists","target":"Ийм нэртэй файл байна","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Replace existing file?","target":"Одоо байгаа файлыг солих уу?","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Keep both files","target":"Хоёр файлыг хоёуланг нь хадгалах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Read only","target":"Зөвхөн унших","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Date modified","target":"Өөрчилсөн огноо","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Sort by name","target":"Нэрээр эрэмбэлэх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Sort by size","target":"Хэмжээгээр эрэмбэлэх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Sort by date","target":"Огноогоор эрэмбэлэх","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Save report","target":"Тайлан хадгалах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Export to Excel","target":"Excel рүү гаргах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Copy values only","target":"Зөвхөн утгыг хуулах","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"Total files: {count}","target":"Нийт {count} файл","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
+{"source":"{count} rows saved.","target":"{count} мөр хадгаллаа.","domain":"files","source_lang":"en","target_lang":"mn","status":"draft","provenance":"AI-assisted editorial translations for Rainydive"}
