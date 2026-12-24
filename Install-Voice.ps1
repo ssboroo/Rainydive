@@ -1,13 +1,13 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = "SilentlyContinue"
-$target = Join-Path $PSScriptRoot 'ggml-small.bin'
-$expected = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
+$target = Join-Path $PSScriptRoot 'ggml-large-v3-turbo-q5_0.bin'
+$expected = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
 if (Test-Path -LiteralPath $target) {
     if ((Get-FileHash -LiteralPath $target).Hash -ne $expected) { throw 'Unexpected existing model. Move it before installing.' }
 } else {
     $tmp = "$target.$([guid]::NewGuid()).part"
     try {
-        curl.exe --fail --location --retry 3 --output $tmp 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin'
+        curl.exe --fail --location --retry 3 --output $tmp 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin'
         if ($LASTEXITCODE -ne 0) { throw "Model download failed." }
         if ((Get-FileHash -LiteralPath $tmp).Hash -ne $expected) { throw 'Model checksum mismatch.' }
         [IO.File]::Move($tmp, $target)

@@ -29,7 +29,7 @@ impl Task {
 
 pub fn parse(input: &str, ai: bool) -> Task {
     use Task::*;
-    let lower = input.to_lowercase()
+    let lower = input.to_lowercase().replace("тооны-машин","тооны машин").replace("тооны машин аа","тооны машинаа").replace("тооны машин а","тооны машина").replace("тооны машиннэ","тооны машин нэ")
         .replace("пи ди эф", "pdf").replace("пи ди еф", "pdf")
         .replace("пэ дэ эф", "pdf").replace("ноут пад", "notepad")
         .replace("ноут пэд", "notepad").replace("таск менежер", "taskmgr");
@@ -47,7 +47,7 @@ pub fn parse(input: &str, ai: bool) -> Task {
     let processes = stem("taskmgr") || (has("task таск") && stem("manager менежер")) ||
         (has("ажлын ajliin") && stem("менежер menejer"));
     let excel = stem("excel exel эксел эксэл эксель хүснэгт husnegt xlsx xls eksel");
-    let calc = (has("тооны toony toonii tooni") && stem("машин mashin")) || stem("calc тоолуур тооцоолуур tootsooluur калькулятор");
+    let calc = (has("тооны toony toonii tooni тооний тоони") && stem("машин mashin")) || stem("тоонымашин calc тоолуур тооцоолуур tootsooluur калькулятор");
     let notes = stem("notepad ноүтпад ноутпад ноутпэд нотепад тэмдэглэл temdeglel");
     let folder = stem("татсан таталт download tatsan tatalt хавтас folder havtas");
     let merge = (has("нэг neg") && stem("файл file") && stem("болго bolgo")) || stem("нэгт нэгтгэ нийлүүл цуглуул negt niiluul tsugluul merge combine");

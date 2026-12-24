@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn base() -> Vec2 { vec2(650.,708.) }
+pub fn base() -> Vec2 { vec2(730.,466.) }
 const NIGHT: Color32 = Color32::from_rgb(11,19,43);
 const ICE: Color32 = Color32::from_rgb(245,248,255);
 const AQUA: Color32 = Color32::from_rgb(0,184,255);
@@ -34,14 +34,11 @@ pub fn icon() -> IconData {
     IconData { rgba, width:64, height:64 }
 }
 
-fn logo(ui: &mut Ui) {
-    let (r,_) = ui.allocate_exact_size(vec2(34.,34.),Sense::hover());
-    ui.painter().rect_filled(r,10,BLUE);
-    for (dx,h) in [(-8.,3.),(0.,9.),(8.,3.)] {
-        let c = r.center()+vec2(dx,0.);
-        let d = vec2(-h*0.24,h);
-        ui.painter().line_segment([c-d,c+d],Stroke::new(3.8,Color32::WHITE));
-    }
+fn shorten(text:&str, max:usize) -> String {
+    let mut iter=text.lines().next().unwrap_or("").chars();
+    let mut shown:String=iter.by_ref().take(max).collect();
+    if iter.next().is_some(){shown.push('…');}
+    shown
 }
 
 impl Dive {
@@ -50,11 +47,123 @@ impl Dive {
         if on { self.design.size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size())); }
         self.design.compact = on;
         self.design.page = 0;
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(if on { vec2(280.,56.) } else { vec2(460.,500.) }));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(if on { vec2(280.,56.) } else { self.design.size.unwrap_or_else(base) }));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(if on { vec2(330.,90.) } else { vec2(470.,370.) }));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(if on { vec2(330.,90.) } else { self.design.size.unwrap_or_else(base) }));
         ctx.send_viewport_cmd(ViewportCommand::Decorations(!on));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }));
         ctx.request_repaint();
+    }
+
+    fn symbol(ui:&mut Ui,c:Pos2,kind:u8,color:Color32) {
+        let p=ui.painter();
+        let s=Stroke::new(2.5,color);
+        match kind {
+            0=>for x in [-6.,6.] { p.rect_filled(Rect::from_center_size(c+vec2(x,0.),vec2(6.,21.)),3,color); },
+            1=>{
+                p.circle_stroke(c,5.,s);
+                let pts:Vec<_>=(0..=48).map(|k|{
+                    let a=k as f32*std::f32::consts::TAU/48.;
+                    c+vec2(a.cos(),a.sin())*if matches!(k%6,1..=3){15.}else{12.}
+                }).collect();
+                p.add(Shape::line(pts,s));
+            }
+            2=>{
+                p.rect_stroke(Rect::from_center_size(c-vec2(0.,4.),vec2(13.,23.)),7,s,StrokeKind::Middle);
+                p.add(Shape::line((0..=32).map(|i|{let a=i as f32*std::f32::consts::PI/32.;c+vec2(13.*a.cos(),13.*a.sin()-1.)}).collect(),s));
+                p.line_segment([c+vec2(0.,12.),c+vec2(0.,18.)],s);
+                p.line_segment([c+vec2(-6.,18.),c+vec2(6.,18.)],s);
+            }
+            _=>{p.add(Shape::convex_polygon(vec![c+vec2(-7.,-11.),c+vec2(11.,0.),c+vec2(-7.,11.)],color,Stroke::NONE));}
+        }
+    }
+
+    fn minimal(&mut self,ui:&mut Ui,ctx:&Context,ink:Color32,muted:Color32){
+        let r=ui.max_rect();
+        let c=r.center();
+        let at=|y:f32|pos2(c.x,r.top()+r.height()*y);
+        if self.design.compact {
+            let block=Rect::from_center_size(c,vec2(306.,64.));
+            let start=block.left();
+            let drag=ui.interact(Rect::from_min_size(block.min,vec2(244.,64.)),ui.id().with("float"),Sense::click_and_drag());
+            if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
+            if drag.double_clicked(){self.compact(ctx,false);}
+            drag.on_hover_text("Давхар дарж дэлгэнэ");
+            for (dx,h) in [(-10.,5.),(0.,14.),(10.,5.)] {
+                let mid=pos2(start+21.+dx,c.y);
+                let d=vec2(-h*0.25,h);
+                ui.painter().line_segment([mid-d,mid+d],Stroke::new(5.,Color32::WHITE));
+            }
+            let name=if self.mic.is_none() {"Унт."}else if self.paused {"Түр"}else{"Рэйни"};
+            ui.painter().text(pos2(start+92.,c.y),Align2::CENTER_CENTER,name,FontId::proportional(20.),Color32::WHITE);
+            self.bars(ui,pos2(start+190.,c.y),92.,42.,true);
+            let b=pos2(start+274.,c.y);
+            let hit=ui.interact(Rect::from_center_size(b,vec2(54.,54.)),ui.id().with("pause"),Sense::click());
+            ui.painter().circle_filled(b,26.,if hit.hovered(){BLUE}else{Color32::from_rgb(42,61,98)});
+            Self::symbol(ui,b,if self.mic.is_none(){2}else if self.paused {3}else{0},Color32::WHITE);
+            if hit.clicked(){if self.mic.is_none(){self.toggle_mic(ctx)}else{self.pause_voice()}}
+            return;
+        }
+        let accent=if ui.visuals().dark_mode {AQUA}else{BLUE};
+        Self::symbol(ui,at(0.12),2,accent);
+        self.bars(ui,at(0.36),r.width()*0.73,r.height()*0.25,false);
+        let title:&str=if self.worker.is_some() {"Ажиллаж байна"}else if self.paused {"Түр зогссон"}else if self.mic.is_none() {"Микрофон унтарсан"}else if self.wake_only && self.awake_until.is_none() && self.mic_status=="Сонсож байна" {"«Рэйни» гэж дуудаарай"}else {&self.mic_status};
+        let count=title.chars().count().max(1) as f32;
+        let font=(r.width()/(count*0.63)).clamp(17.,(r.height().min(600.)*0.097).max(17.));
+        let pos=at(0.582);
+        for dx in [-0.6,0.6] {
+            ui.painter().text(pos+vec2(dx,0.),Align2::CENTER_CENTER,title,FontId::proportional(font),ink);
+        }
+        let phrase:&str=if self.transcript.is_empty(){if self.mic.is_none() {"Микрофон дээр дарна уу"}else{"«Тооны машинаа нээ» гэж хэлээрэй"}}else{self.transcript.as_str()};
+        let shown=shorten(phrase,(r.width()/15.) as usize);
+        let line=ui.painter().text(at(0.725),Align2::CENTER_CENTER,shown,FontId::proportional((r.width()*0.04).min(29.)),if self.transcript.is_empty(){muted}else{ink});
+        if self.mic.is_some() && !self.paused {
+            let caret=line.right_center()+vec2(7.,0.);
+            ui.painter().line_segment([caret-vec2(0.,13.),caret+vec2(0.,13.)],Stroke::new(2.,accent));
+        }
+        let mid=at(0.89);
+        let offset=(r.width()*0.19).min(146.);
+        for (i,x) in [-offset,0.,offset].into_iter().enumerate(){
+            let p=mid+vec2(x,0.);
+            let hit=ui.interact(Rect::from_center_size(p,Vec2::splat(if i==1{76.}else{54.})),ui.id().with(("control",i)),Sense::click());
+            if i==1 {
+                ui.painter().circle_filled(p,if hit.hovered(){40.}else{37.},BLUE);
+                Self::symbol(ui,p,2,Color32::WHITE);
+                if self.mic.is_none(){ui.painter().line_segment([p-vec2(15.,15.),p+vec2(15.,15.)],Stroke::new(2.5,Color32::WHITE));}
+            }else{
+                if hit.hovered(){ui.painter().circle_filled(p,25.,accent.gamma_multiply(0.12));}
+                Self::symbol(ui,p,if i==2{1}else if self.paused{3}else{0},ink);
+            }
+            if hit.on_hover_text(["Түр зогсоох / Үргэлжлүүлэх","Микрофон · F8","Тохиргоо"][i]).clicked(){
+                match i {
+                    0 if self.mic.is_some()=>self.pause_voice(),
+                    1=>self.toggle_mic(ctx),
+                    2=>self.design.page=1,
+                    _=>{}
+                }
+            }
+        }
+        if !self.message.is_empty() && self.worker.is_none(){
+            let label=shorten(&self.message, (r.width()/8.) as usize);
+            let status=ui.painter().text(at(0.79),Align2::CENTER_CENTER,label,FontId::proportional(13.),muted);
+            if ui.interact(status.expand(3.),ui.id().with("results"),Sense::click()).on_hover_text("Үр дүнг дэлгэх").clicked(){self.design.page=3;}
+        }
+    }
+
+    fn bars(&self,ui:&Ui,center:Pos2,width:f32,height:f32,small:bool){
+        let half:i32=if small{5}else{12};
+        let pitch=width/(2*half+1) as f32;
+        let live=self.mic.is_some()&&!self.paused;
+        for n in -half..=half {
+            let k=n.unsigned_abs() as usize;
+            let t=k as f32/(half+1) as f32;
+            let value=if live{self.design.levels[k]}else{0.};
+            let scale=if self.worker.is_some(){0.55}else{0.07+0.93*value.sqrt()};
+            let len=(height*(1.-t).powf(1.3)*scale).max(pitch*0.51);
+            let x=center+vec2(pitch*n as f32,0.);
+            let color=if !live {Color32::from_rgb(151,174,201)} else if small || ui.visuals().dark_mode {Color32::from_rgb(0,238,255)}else{Color32::from_rgb((t*t*170.) as u8,(75.+t*176.) as u8,255)};
+            if small && live {ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch,len+5.)),6,color.gamma_multiply(0.13));}
+            ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch*0.52,len)),7,color);
+        }
     }
 
     fn wave(&self, ui:&mut Ui, small:bool) {
@@ -161,7 +270,7 @@ impl Dive {
         } else {ui.label(&self.mic_status);}
     }
     pub fn render(&mut self,ctx:&Context) {
-        if self.pending.is_some() || self.design.error {
+        if self.pending.is_some() || self.design.error || (self.design.compact && self.message.contains("тодруулна")) {
             self.compact(ctx,false);
             if self.pending.is_some(){self.design.page=0;}
         }
@@ -171,22 +280,12 @@ impl Dive {
         let muted=if dark {Color32::from_rgb(174,194,226)} else {MUTE};
         let card=if dark {Color32::from_rgb(24,38,68)} else {Color32::WHITE};
         let accent=if dark {AQUA} else {BLUE};
-        let bg=if dark || compact {NIGHT} else {ICE};
+        let bg=if compact {Color32::from_rgb(15,32,66)}else if dark {NIGHT} else {ICE};
         if self.worker.is_some() || self.deadline.is_some() {ctx.request_repaint_after(Duration::from_millis(100));}
-        CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(if compact { 9 } else { 20 })).show(ctx,|ui|{
+        CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(if compact { 6 } else if self.design.page==0 && !self.mic_test && self.pending.is_none() && !self.design.error { 12 } else { 20 })).show(ctx,|ui|{
             ui.visuals_mut().override_text_color=Some(ink);
-            if compact {
-                ui.horizontal_centered(|ui|{
-                    ui.visuals_mut().dark_mode=true;
-                    let (rect,drag)=ui.allocate_exact_size(vec2(56.,34.),Sense::drag());
-                    ui.painter().text(rect.center(),Align2::CENTER_CENTER,if self.paused {"Түр"} else if self.mic.is_none() {"Унт."} else {"Рэйни"},FontId::proportional(16.),ink);
-                    if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
-                    self.wave(ui,true);
-                    if ui.button(if self.mic.is_none() {"F8"} else if self.paused {"▶"} else {"Ⅱ"}).clicked(){
-                        if self.mic.is_none(){self.toggle_mic(ctx)}else{self.pause_voice()}
-                    }
-                    if ui.button("Дэлгэх").clicked(){self.compact(ctx,false);}
-                });
+            if compact || (self.design.page==0 && !self.mic_test && self.pending.is_none() && !self.design.error) {
+                self.minimal(ui,ctx,ink,muted);
                 return;
             }
             ui.spacing_mut().item_spacing=vec2(8.,8.);
@@ -204,8 +303,11 @@ impl Dive {
                 widgets.active.corner_radius=CornerRadius::same(10);
             }
             ui.horizontal_wrapped(|ui|{
-                logo(ui);
-                ui.label(RichText::new("Rainydive").strong().size(23.));
+                if ui.button("← Нүүр").clicked(){
+                    self.design.page=0;
+                    if self.pending.is_some(){self.reset_prompt();self.message.clear();}
+                    self.design.error=false;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                     if !self.mic_test && ui.button("Хөвүүлэх").clicked(){self.compact(ctx,true);}
                     if ui.button("Тохиргоо").clicked(){self.design.page=if self.design.page==1{0}else{1};}
@@ -216,11 +318,24 @@ impl Dive {
             ui.add_space(2.);
             ScrollArea::vertical().id_salt(self.design.page).show(ui,|ui|{
                 ui.set_width(ui.available_width());
-                if self.design.page!=0 {
+                if self.design.page!=0 && self.design.page!=4 {
                     ui.add_space(12.);
-                    if ui.button("← Нүүр").clicked(){self.design.page=0;}
+                    if self.design.page==3 {
+                        ui.heading("Үр дүн");
+                        ui.label(&self.message);
+                        return;
+                    }
                     if self.design.page==1 {
                         ui.heading("Тохиргоо");
+                        if !self.mic_test {
+                            ui.horizontal(|ui|{
+                                if ui.button("Команд бичих").clicked(){self.design.page=4;self.focus=true;}
+                                if ui.button("Микрофон шалгах").clicked(){
+                                    self.mic_test=true;self.design.page=0;self.reset_prompt();self.transcript.clear();
+                                    if self.mic.is_none(){self.toggle_mic(ctx);}
+                                }
+                            });
+                        }
                         ui.horizontal_wrapped(|ui|{
                             for (name,pref) in [("Цайвар",ThemePreference::Light),("Бараан",ThemePreference::Dark),("Систем",ThemePreference::System)] {
                                 if ui.selectable_label(ctx.options(|o|o.theme_preference)==pref,name).clicked(){ctx.set_theme(pref);}
@@ -247,7 +362,7 @@ impl Dive {
                         ui.add_space(15.);
                         for (title,cmd) in [("Тооцоолол","Тооны машинаа нээ"),("Бичвэр","Notepad нээ"),("Хүснэгт","Excel харуул"),("Тайлан","Excel нэгтгэ"),("Баримт","PDF харуул"),("Зураг","Зураг харуул"),("Хавтас","Хавтсаа нээ")] {
                             ui.horizontal(|ui| {
-                                if ui.button(cmd).clicked(){ self.input=cmd.into(); self.design.page=0; self.focus=true; }
+                                if ui.button(cmd).clicked(){ self.input=cmd.into(); self.design.page=4; self.focus=true; }
                                 ui.label(RichText::new(title).color(muted));
                             });
                         }
@@ -261,6 +376,12 @@ impl Dive {
                 }
                 let pending=self.pending.is_some();
                 let busy=self.worker.is_some();
+                if pending || self.design.error {
+                    ui.add_space(15.);
+                    ui.heading(if pending {"Үйлдлээ батална уу"} else {"Үйлдэл тасалдлаа"});
+                    if self.design.error && self.mic.is_none() {ui.label(&self.mic_status);}
+                }
+                if !pending && !self.design.error && !self.mic_test {
                 egui::Frame::new().fill(card).stroke(Stroke::new(1.,border)).inner_margin(18).corner_radius(24).show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui|{
@@ -298,6 +419,7 @@ impl Dive {
                 }
                 });
                 ui.add_space(12.);
+                }
                 if pending {
                     let secs=self.deadline.map(|t|t.saturating_duration_since(Instant::now()).as_secs()+1).unwrap_or(0);
                     let prompt = if self.deadline.is_some(){ format!("Тийм гүйцэтгэ  /  Цуцал   ·   {secs} сек") } else {"Үйлдлээ батална уу".into()};
@@ -315,6 +437,20 @@ impl Dive {
                     });
                 }
                 if self.mic_test {
+                    ui.label("Зөвхөн шалгалт · Команд биелэхгүй");
+                    ui.label(&self.mic_status);
+                    ui.label(RichText::new(&self.transcript).size(19.).color(accent));
+                    if ui.add(action("Удирдлагад шилжих")).clicked(){
+                        self.mic=None;
+                        self.input_only=false;
+                        self.mic_test=false;
+                        self.direct=true;
+                        self.transcript.clear();
+                        self.input.clear();
+                        self.message.clear();
+                        self.toggle_mic(ctx);
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui|{
                         ui.label(RichText::new("Микрофон шалгах").size(19.).strong());
                         if !self.input_only && self.mic.is_some(){
@@ -331,7 +467,7 @@ impl Dive {
                     if !self.transcript.is_empty(){ui.label(intent::parse(&self.transcript,false).label());}
                     return;
                 }
-                if !pending && !busy {
+                if !pending && !busy && !self.design.error {
                     ui.add_space(8.);
                     egui::Frame::new().fill(card).corner_radius(14).inner_margin(10).show(ui,|ui|{
                         ui.horizontal(|ui|{
@@ -373,7 +509,7 @@ fn render_all_modes() {
         app.design.page=page;
         app.design.compact=compact;
         app.mic_test=mic_test;
-        let input=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,if compact{vec2(280.,56.)}else{base()})),..Default::default()};
+        let input=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,if compact{vec2(330.,90.)}else{base()})),..Default::default()};
         let output=ctx.run(input,|ctx|app.render(ctx));
         assert!(!output.shapes.is_empty());
     }

@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod recognizer;
 mod voice;
 mod window;
 mod control;
@@ -71,7 +72,11 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
         let count = merge(&files, &path)?;
         format!("{count} мөр хадгаллаа.\n{}", path.display())
     } else {
+        #[cfg(not(test))]
         launch(task, &dir)?;
+        #[cfg(test)]
+        assert_eq!(task,Task::Calculator);
+        if task==Task::Calculator {return Ok(("Тооны машин нээх хүсэлт илгээлээ.".into(),None));}
         "Нээх хүсэлт илгээлээ.".to_owned()
     };
     Ok((result, None))
@@ -179,7 +184,7 @@ impl Dive {
             self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
             return;
         }
-        if self.worker.is_some() { return; }
+        if self.worker.is_some() { self.message="Ажил дуусахад дахин хэлнэ үү.".into(); return; }
         if addressed && words.is_empty() {
             self.pending = None;
             self.deadline = None;
@@ -196,7 +201,7 @@ impl Dive {
             return;
         }
         if self.grid.is_none() && self.wake_only && !addressed && !waiting && control != Speech::Cancel &&
-            !(control == Speech::Confirm && self.deadline.is_some()) { return; }
+            !(control == Speech::Confirm && self.deadline.is_some()) { self.message="Эхлээд «Рэйни» гэж дуудаарай.".into(); return; }
         if self.grid.is_some() || grid::parse(&words) == Some(grid::Choice::Start) {
             if let Err(e) = self.grid_command(ctx, &words) {
                 self.reset_prompt();
@@ -302,7 +307,7 @@ impl Dive {
         self.design.error=false;
         self.message = "Ажиллаж байна…".into();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let spawned=std::thread::Builder::new().stack_size(8*1024*1024).spawn(move || {
             let reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 Ok(Ok(value)) => (value,false),
                 Ok(Err(err)) => ((err.to_string(),None),true),
@@ -311,6 +316,7 @@ impl Dive {
             let _ = tx.send(reply);
             ctx.request_repaint();
         });
+        if spawned.is_err(){self.worker=None;self.design.error=true;self.message="Үйлдэл эхлүүлэх боломжгүй байна.".into();}
     }
 }
 
@@ -321,6 +327,7 @@ fn action(text: &str) -> impl Widget + '_ {
 
 impl eframe::App for Dive {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(Key::F9)) { self.compact(ctx,!self.design.compact); }
         if ctx.input(|i| i.key_pressed(Key::F8)) { self.toggle_mic(ctx); }
         if self.awake_until.is_some_and(|end| Instant::now() >= end) {
             self.awake_until = None;
@@ -331,7 +338,11 @@ impl eframe::App for Dive {
             self.message = "Тор хаагдлаа.".into();
         }
         self.poll_voice(ctx);
-        if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(reply) = self.worker.as_ref().and_then(|r| match r.try_recv(){
+            Ok(value)=>Some(value),
+            Err(mpsc::TryRecvError::Disconnected)=>Some((("Үйлдэл тасарлаа.".into(),None),true)),
+            Err(mpsc::TryRecvError::Empty)=>None,
+        }) {
             ((self.message, self.pending),self.design.error) = reply;
             if self.design.remember && self.pending.is_none() && !self.design.error {
                 let title=self.message.lines().next().unwrap_or_default();
@@ -361,6 +372,7 @@ impl eframe::App for Dive {
             self.reset_prompt();
             self.transcript.clear();
             self.input.clear();
+            self.design.page=0;self.design.error=false;
             self.message.clear();
             self.focus = true;
         }
@@ -388,15 +400,28 @@ impl eframe::App for Dive {
     }
 }
 
+fn diagnostic(code:&str) {
+    use std::io::Write;
+    if let Some(path)=voice::choice_file().map(|p|p.with_file_name("diagnostics.log")){
+        if let Some(parent)=path.parent(){let _=std::fs::create_dir_all(parent);}
+        if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(path){
+            let _=writeln!(file,"{:?} {} {}",std::time::SystemTime::now(),env!("CARGO_PKG_VERSION"),code);
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    std::panic::set_hook(Box::new(|info|{
+        if let Some(loc)=info.location(){diagnostic(&format!("panic {}:{}",loc.file(),loc.line()));}
+    }));
     if std::env::args_os().any(|a| a == "--check-model") {
         std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
     }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([460.,500.]),
+        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([470.,370.]),
         ..Default::default()
     };
-    eframe::run_native("Rainydive · 0.12 Beta 3", options, Box::new(|cc| {
+    eframe::run_native("Rainydive", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(ThemePreference::System);
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
@@ -410,9 +435,9 @@ fn main() -> eframe::Result<()> {
         app.selected_device=voice::choice_file().and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
         app.devices=voice::devices();
         app.mic_test = app.input_only || std::env::args_os().any(|arg| arg == "--mic-test");
-        app.direct = std::env::args_os().any(|arg| arg == "--hands-free");
+        app.direct = !app.mic_test && !std::env::args_os().any(|arg|arg=="--review" || arg=="--voice");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
-        if app.mic_test || app.direct || app.wake_only || std::env::args_os().any(|arg| arg == "--voice") {
+        if app.mic_test || app.wake_only || std::env::args_os().any(|arg| arg == "--voice" || arg=="--hands-free" || arg=="--compact") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
@@ -476,5 +501,21 @@ fn mic_test_is_read_only() {
         app.hear(&Context::default(), words.into());
         assert_eq!(app.transcript, words);
         assert!(app.worker.is_none() && app.pending.is_none() && app.grid.is_none());
+    }
+}
+
+#[test]
+fn calculator_voice_regression() {
+    let ctx=Context::default();
+    for phrase in ["Тооны машинаа нээ.", "toonii mashinaa nee", "Рэйни, тооны машин нээгээрэй!"] {
+        let mut app=Dive{direct:true,..Default::default()};
+        app.hear(&ctx,phrase.to_owned());
+        let ((msg,pending),err)=app.worker.take().expect("voice dispatch")
+            .recv_timeout(Duration::from_secs(5)).expect("command response");
+        assert!(!err && pending.is_none(),"{phrase}: {msg}");
+        assert_eq!(msg,"Тооны машин нээх хүсэлт илгээлээ.");
+        app.message=msg;
+        let rendered=ctx.run(RawInput::default(),|ctx|app.render(ctx));
+        assert!(!rendered.shapes.is_empty());
     }
 }

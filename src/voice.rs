@@ -1,6 +1,6 @@
 use cpal::{traits::{DeviceTrait, HostTrait, StreamTrait}, SampleFormat, SizedSample};
 use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender}}, time::Duration};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use crate::recognizer::Recognizer;
 use eframe::egui::Context;
 
 pub enum Event { Device(String), Status(&'static str), Words(String), Error(String) }
@@ -131,11 +131,10 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
         return Ok(());
     }
     let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-small.bin"));
+        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-large-v3-turbo-q5_0.bin"));
     if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
     emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
-    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
-    let mut state = model.create_state()?;
+    let mut engine=Recognizer::start()?;
     if stop.load(Ordering::Acquire) { return Ok(()); }
     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
     emit(Event::Status("Сонсож байна"));
@@ -176,18 +175,19 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                         for x in &mut audio { *x *= gain; }
                     }
                     emit(Event::Status("Яриа таньж байна…"));
-                    let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-                    p.set_language(Some("mn"));
-                    p.set_translate(false);
-                    p.set_no_context(true);
-                    p.set_print_progress(false);
-                    p.set_print_realtime(false);
-                    p.set_print_timestamps(false);
-                    p.set_n_threads(std::thread::available_parallelism().map_or(2, |n| n.get().min(6)) as i32);
-                    state.full(p, &audio)?;
-                    if stop.load(Ordering::Acquire) { return Ok(()); }
-                    let mut text = String::new();
-                    for segment in state.as_iter() { text.push_str(segment.to_str_lossy()?.as_ref()); }
+                    let text=match engine.decode(&audio) {
+                        Ok(text)=>text,
+                        Err(_) => {
+                            crate::diagnostic("speech worker stopped");
+                            emit(Event::Status("Ярианы хөдөлгүүрийг дахин асааж байна…"));
+                            drop(engine);
+                            engine=Recognizer::start()?;
+                            for _ in 0..24 {if rx.try_recv().is_err(){break;}}
+                            emit(Event::Status("Дахин хэлнэ үү"));
+                            break 'chunk;
+                        }
+                    };
+                    if stop.load(Ordering::Acquire){return Ok(());}
                     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
                     if !text.trim().is_empty() {
                         emit(Event::Words(text.trim().to_owned()));
@@ -264,14 +264,8 @@ fn negative_confirmation() {
 
 // Release check loads the bundled model without opening an audio device.
 pub fn check_model() -> rainydive::Result<()> {
-    let path = std::env::current_exe()?.with_file_name("ggml-small.bin");
-    let model = WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
-    let mut state = model.create_state()?;
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(Some("mn"));
-    params.set_translate(false);
-    params.set_n_threads(2);
-    state.full(params, &vec![0.0f32; 32000])?;
+    let mut engine=Recognizer::start()?;
+    for _ in 0..2 {engine.decode(&vec![0.0f32;32000])?;}
     Ok(())
 }
 
