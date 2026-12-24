@@ -1,148 +1,165 @@
-mod intent;
-use calamine::{open_workbook_auto, Data, Reader};
-use intent::Task;
-use rust_xlsxwriter::Workbook;
-use std::{env, fs, io::{self, Write}, path::{Path, PathBuf}, process::Command};
+#![cfg_attr(windows, windows_subsystem = "windows")]
+use eframe::egui::{self, *};
+use rainydive::{directory, inputs, launch, merge, intent::{self, Task}};
+use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const BLUE: Color32 = Color32::from_rgb(43, 83, 222);
+const INK: Color32 = Color32::from_rgb(22, 33, 63);
+const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
-fn inputs(dir: &Path) -> Result<Vec<PathBuf>> {
+struct Plan { task: Task, dir: PathBuf, files: Vec<PathBuf> }
+type Reply = (String, Option<Plan>);
+
+fn prepare(input: String) -> rainydive::Result<Reply> {
+    let task = intent::parse(&input, std::env::var("RAINY_AI").as_deref() == Ok("1"));
+    let dir = directory();
+    let mut msg = task.label().to_owned();
     let mut files = vec![];
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if entry.file_type()?.is_file() && !name.starts_with("~$") &&
-            !name.starts_with("rainydive-") && (name.ends_with(".xlsx") || name.ends_with(".xls")) {
-            files.push(path);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
-fn merge(files: &[PathBuf], output: &Path) -> Result<u32> {
-    let mut book = Workbook::new();
-    let sheet = book.add_worksheet();
-    sheet.set_name("Нэгдсэн")?;
-    sheet.write_string(0, 0, "Эх файл")?;
-    let mut next = 1u32;
-    let mut header: Option<Vec<Data>> = None;
-    let mut counts = vec![];
-    for path in files {
-        let name = path.file_name().ok_or("Файлын нэр алга")?.to_string_lossy();
-        let mut source = open_workbook_auto(path)?;
-        let range = source.worksheet_range_at(0).ok_or("Хуудас алга")??;
-        let mut rows = range.rows();
-        let first = rows.next().ok_or("Хоосон хуудас")?;
-        if let Some(expected) = &header {
-            if expected.as_slice() != first { return Err(format!("{name} файлын багана зөрлөө").into()); }
-        } else {
-            header = Some(first.to_vec());
-            for (i, cell) in first.iter().enumerate() {
-                sheet.write_string(0, (i+1).try_into()?, cell.to_string())?;
-            }
-        }
-        let start = next;
-        for row in rows.filter(|r| r.iter().any(|c| *c != Data::Empty)) {
-            sheet.write_string(next, 0, name.as_ref())?;
-            for (i, cell) in row.iter().enumerate() {
-                let col = (i+1).try_into()?;
-                match cell {
-                    Data::Float(n) => sheet.write_number(next, col, *n)?,
-                    Data::Int(n) => sheet.write_number(next, col, *n as f64)?,
-                    Data::Bool(b) => sheet.write_boolean(next, col, *b)?,
-                    Data::Empty => continue,
-                    _ => sheet.write_string(next, col, cell.to_string())?,
-                };
-            }
-            next += 1;
-        }
-        counts.push((name.into_owned(), next-start));
-    }
-    if next == 1 { return Err("Өгөгдлийн мөр олдсонгүй".into()); }
-    let summary = book.add_worksheet();
-    summary.set_name("Тайлан")?;
-    summary.write_string(0, 0, "Файл")?.write_string(0, 1, "Мөрийн тоо")?;
-    for (i, (name, count)) in counts.iter().enumerate() {
-        summary.write_string(i as u32+1, 0, name)?.write_number(i as u32+1, 1, *count)?;
-    }
-    summary.autofit();
-    let bytes = book.save_to_buffer()?;
-    let mut file = fs::File::create_new(output)?;
-    if let Err(err) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(output);
-        return Err(err.into());
-    }
-    Ok(next-1)
-}
-
-fn line() -> Result<String> {
-    let mut s = String::new();
-    io::stdin().read_line(&mut s)?;
-    Ok(s.trim().to_owned())
-}
-
-fn main() -> Result<()> {
-    println!("RAINYDIVE  |  Монгол командаа бичнэ үү");
-    let input = line()?;
-    let task = intent::parse(&input, env::var("RAINY_AI").as_deref() == Ok("1"));
-    println!("{}", task.label());
-    if matches!(task, Task::Stop | Task::Ask) { return Ok(()); }
-    let dir = env::var_os("RAINY_DIR").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads"));
-    let output = dir.join("Rainydive-report.xlsx");
-    let mut files = vec![];
+    if matches!(task, Task::Stop | Task::Ask) { return Ok((msg, None)); }
     if matches!(task, Task::List | Task::Merge | Task::Folder) {
-        println!("{}", dir.display());
-        if !dir.is_absolute() || !dir.is_dir() { return Err("RAINY_DIR замыг шалгана уу".into()); }
+        if !dir.is_absolute() || !dir.is_dir() { return Err("RAINY_DIR хавтсаа шалгана уу.".into()); }
+        msg.push_str(&format!("\n{}", dir.display()));
         if task != Task::Folder {
             files = inputs(&dir)?;
-            for f in &files { println!("{}", f.display()); }
-            println!("Нийт {} файл", files.len());
-            if task == Task::List || files.is_empty() { return Ok(()); }
-            println!("Үр дүн → {}. Зөвхөн утгыг хуулна.", output.display());
+            msg.push_str(&format!("\nНийт {} файл", files.len()));
+            for f in &files { msg.push_str(&format!("\n{}", f.file_name().unwrap_or_default().to_string_lossy())); }
+            if task == Task::List || files.is_empty() { return Ok((msg, None)); }
+            if dir.join("Rainydive-report.xlsx").exists() {
+                return Err("Rainydive-report.xlsx аль хэдийн байна. Тайлангаа зөөж дахин оролдоно уу.".into());
+            }
+            msg.push_str("\nRainydive-report.xlsx • Зөвхөн утгыг хуулна.");
         }
     }
-    println!("Гүйцэтгэх бол ТИЙМ эсвэл tiim гэж бичнэ үү.");
-    if !matches!(line()?.to_lowercase().as_str(), "тийм" | "tiim") { return Ok(()); }
-    if task == Task::Merge {
-        let n = merge(&files, &output)?;
-        println!("{n} мөр хадгаллаа.");
-    } else {
-        let root = PathBuf::from(env::var_os("SystemRoot").ok_or("Windows шаардлагатай")?);
-        let mut cmd = match task {
-            Task::Folder => Command::new(root.join("explorer.exe")),
-            Task::Calculator => Command::new(root.join("System32/calc.exe")),
-            Task::Notes => Command::new(root.join("System32/notepad.exe")),
-            _ => unreachable!(),
-        };
-        if task == Task::Folder { cmd.arg(dir); }
-        cmd.spawn()?;
-        println!("Нээх хүсэлт илгээлээ.");
-    }
-    Ok(())
+    Ok((msg, Some(Plan { task, dir, files })))
 }
 
-#[test]
-fn round_trip() -> Result<()> {
-    let dir = env::temp_dir().join(format!("rainydive-{}", std::process::id()));
-    fs::create_dir(&dir)?;
-    for name in ["a.xlsx", "б.xlsx"] {
-        let mut b = Workbook::new();
-        b.add_worksheet().write_string(0,0,"Үнэ")?.write_number(1,0,42)?;
-        b.save(dir.join(name))?;
+fn execute(plan: Plan) -> rainydive::Result<Reply> {
+    let result = if plan.task == Task::Merge {
+        let path = plan.dir.join("Rainydive-report.xlsx");
+        let count = merge(&plan.files, &path)?;
+        format!("{count} мөр хадгаллаа.\n{}", path.display())
+    } else {
+        launch(plan.task, &plan.dir)?;
+        "Нээх хүсэлт илгээлээ.".to_owned()
+    };
+    Ok((result, None))
+}
+
+#[derive(Default)]
+struct Dive {
+    input: String, message: String, pending: Option<Plan>,
+    worker: Option<Receiver<Reply>>, focus: bool,
+}
+
+impl Dive {
+    fn run(&mut self, ctx: &Context, work: impl FnOnce() -> rainydive::Result<Reply> + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        self.worker = Some(rx);
+        self.pending = None;
+        self.message = "Ажиллаж байна…".into();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .map(|r| r.unwrap_or_else(|e| (e.to_string(), None)))
+                .unwrap_or_else(|_| ("Ажиллагаа тасалдлаа.".into(), None));
+            let _ = tx.send(reply);
+            ctx.request_repaint();
+        });
     }
-    let out = dir.join("Rainydive-report.xlsx");
-    let files = inputs(&dir)?;
-    assert_eq!(merge(&files, &out)?, 2);
-    assert_eq!(inputs(&dir)?, files);
-    assert!(merge(&files, &out).is_err());
-    let mut b = open_workbook_auto(&out)?;
-    assert_eq!(b.worksheet_range("Нэгдсэн")?.height(), 3);
-    assert_eq!(b.worksheet_range("Тайлан")?.height(), 3);
-    drop(b);
-    fs::remove_dir_all(dir)?;
-    Ok(())
+}
+
+fn action(text: &str) -> impl Widget + '_ {
+    Button::new(RichText::new(text).color(Color32::WHITE).strong())
+        .fill(BLUE).corner_radius(10).min_size(vec2(96., 40.))
+}
+
+impl eframe::App for Dive {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if let Some(reply) = self.worker.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.message, self.pending) = reply;
+            self.worker = None;
+        }
+        let idle = self.worker.is_none();
+        if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            *self = Self { focus:true, ..Default::default() };
+        }
+        CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(245,248,255)).inner_margin(24)).show(ctx, |ui| {
+            ui.visuals_mut().override_text_color = Some(INK);
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(34.,34.), Sense::hover());
+                let p = rect.center();
+                ui.painter().rect_filled(rect, 11, BLUE);
+                for (x,h) in [(-7.,4.),(0.,9.),(7.,6.)] {
+                    ui.painter().line_segment([p+vec2(x+1.,-h),p+vec2(x-1.,h)], Stroke::new(3., Color32::WHITE));
+                }
+                ui.label(RichText::new("Rainydive").size(22.).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !idle { ui.spinner(); }
+                    ui.label(RichText::new(if self.pending.is_some() {"Баталгаажуулах"} else if idle {"Бэлэн"} else {"Ажиллаж байна"}).color(MUTE));
+                });
+            });
+            ui.add_space(20.);
+            ui.add_enabled_ui(idle, |ui| {
+                let mut submit = false;
+                egui::Frame::new().fill(Color32::WHITE).corner_radius(15).inner_margin(9)
+                    .stroke(Stroke::new(1.,Color32::from_rgb(212,223,248))).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let edit = ui.add_sized([ui.available_width()-108.,40.],
+                            TextEdit::singleline(&mut self.input).frame(false).font(FontId::proportional(18.))
+                            .hint_text("Юу хийх вэ?").char_limit(600));
+                        if self.focus { edit.request_focus(); self.focus = false; }
+                        if edit.changed() { self.pending = None; self.message.clear(); }
+                        submit = ui.add(action("Шалгах")).clicked() ||
+                            (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    });
+                });
+                ui.add_space(10.);
+                ui.horizontal_wrapped(|ui| {
+                    for (name,cmd) in [("Excel хайх","Excel файлуудыг харуул"),("Нэгтгэх","Excel файлуудыг нэгтгэ"),("Татсан файл","Татсан хавтсаа нээ")] {
+                        if ui.add(Button::new(RichText::new(name).color(BLUE)).fill(Color32::from_rgb(228,235,255))
+                            .stroke(Stroke::NONE).corner_radius(12).min_size(vec2(85.,29.))).clicked() {
+                            self.input = cmd.into();
+                            submit = true;
+                        }
+                    }
+                });
+                if submit && !self.input.trim().is_empty() {
+                    let text = self.input.clone();
+                    self.run(ctx, move || prepare(text));
+                }
+                ui.add_space(14.);
+                if self.pending.is_some() {
+                    ui.horizontal(|ui| {
+                        if ui.add(action("Гүйцэтгэх")).clicked() {
+                            if let Some(plan) = self.pending.take() { self.run(ctx, move || execute(plan)); }
+                        }
+                        if ui.button("Цуцлах").clicked() { self.pending = None; self.message.clear(); self.focus = true; }
+                    });
+                }
+            });
+            ScrollArea::vertical().show(ui, |ui| {
+                if self.message.is_empty() {
+                    ui.label(RichText::new("Enter   Шалгах       Esc   Цэвэрлэх").color(MUTE));
+                } else { ui.label(RichText::new(&self.message).size(15.)); }
+            });
+        });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default().with_inner_size([590.,350.]).with_min_inner_size([450.,320.]),
+        ..Default::default()
+    };
+    eframe::run_native("Rainydive", options, Box::new(|cc| {
+        cc.egui_ctx.set_visuals(Visuals::light());
+        if let Some(bytes) = std::env::var_os("SystemRoot")
+            .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert("Segoe".into(), FontData::from_owned(bytes).into());
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0,"Segoe".into());
+            cc.egui_ctx.set_fonts(fonts);
+        }
+        Ok(Box::new(Dive { focus:true, ..Default::default() }))
+    }))
 }
