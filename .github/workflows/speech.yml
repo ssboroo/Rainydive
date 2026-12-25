@@ -1,0 +1,31 @@
+name: Mongolian voice sample check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/check_speech.py
+      - .github/workflows/speech.yml
+permissions:
+  contents: read
+jobs:
+  decode:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install requests soundfile numpy
+      - name: Check published Windows speech worker on Google FLEURS Mongolian
+        env:
+          PYTHONUTF8: '1'
+          RAINY_FAST: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/ssboroo/Rainydive/releases/download/v0.15.0-beta.1'
+          curl.exe -fsSL --retry 3 "$base/Rainydive-Offline.zip" -o app.zip
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          $sha = (Get-FileHash app.zip).Hash
+          curl.exe -fsSL "$base/SHA256SUMS.txt" -o sums.txt
+          $sums = Get-Content sums.txt -Raw
+          if ($sums -notmatch "$sha  Rainydive-Offline.zip") { throw 'Wrong package hash' }
+          Expand-Archive app.zip dist
+          python scripts/check_speech.py
