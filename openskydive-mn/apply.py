@@ -29,6 +29,11 @@ for file in Path('src').rglob('*.ts'):
         text=text.replace('export type Language = "auto"','export type Language = "mn" | "auto"')
     if p=='src/settings/settingsView.ts':
         text=text.replace('["auto", "Automatic"],','["auto", "Automatic"],\n  ["mn", "Монгол"],')
+    if p=='src/settings/voicePane.ts':
+        text=text.replace('dictation : CLOUD_SOURCES[id].label','dictation : deps.zh && id === "openai" ? "GPT Realtime · Дуут удирдлага" : deps.zh && id === "gpt-live" ? "GPT-Live-1.2 · Зөвхөн яриа" : CLOUD_SOURCES[id].label')
+    if p=='src/ui/view.ts':
+        text=text.replace('label: isLastGuide(state) ? "Done" : "Next",','label: state.uiLocale === "zh-CN" ? (isLastGuide(state) ? "Дуусгах" : "Дараах") : isLastGuide(state) ? "Done" : "Next",')
+        text=text.replace('label: confirm.allow, intent:', 'label: state.uiLocale === "zh-CN" && confirm.allow === "Allow" ? "Зөвшөөрөх" : confirm.allow, intent:')
     if p=='src/ui/voice.ts':
         text=text.replace('de: "de-DE",','de: "de-DE",\n  mn: "mn-MN",')
     # Localized distribution: the alternate interface slot is Mongolian. Keep all speech locales.
@@ -57,6 +62,9 @@ old=Path(p).read_text(encoding='utf-8')
 edit(p,[(old,translated(old).replace('crate::settings::UiLanguage::SimplifiedChinese','crate::settings::UiLanguage::Mongolian'))])
 edit('bridge/openskydive_bridge/languages.py',[
     ('    "en": Language(', '    "mn": Language("Mongolian (Cyrillic)", "mn-MN", "Яригч монгол хэлээр ярьж, заримдаа англи програмын нэр хэрэглэдэг. Тооны машин, хавтас, хөтөч, товч, дэлгэц, бичвэр."),\n    "en": Language(')])
+edit('bridge/openskydive_bridge/voice_decide.py',[
+    ('HOLD = ("停",','HOLD = ("зогс", "түр зогс", "зогсоо", "хүлээ", "түр хүлээ", "боль", "停",'),
+    ('_NEGATION = re.compile(r"[不别別勿]', '_NEGATION = re.compile(r"битгий|үгүй|цуцал|бүү|болих|боль|[不别別勿]')])
 edit('bridge/openskydive_bridge/gate.py',[
     ('_RISKY_ELSEWHERE = re.compile(\n    r"\\b(?:','_RISKY_ELSEWHERE = re.compile(\n    r"\\b(?:илгээ\\w*|явуул\\w*|устга\\w*|арилга\\w*|төлөх|төлбөр\\w*|төл|худалд\\w*|нийтэл\\w*|шилжүүл\\w*|захиал\\w*|хуваалц\\w*|суулга\\w*|баталгаажуул\\w*|"\n    r"'),
     ('_CONFIRM = re.compile(\n    r"\\b(?:','_CONFIRM = re.compile(\n    r"\\b(?:тийм|батлах|батал|зөвшөөр\\w*|үргэлжлүүл\\w*|')])

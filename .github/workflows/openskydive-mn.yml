@@ -49,9 +49,24 @@ jobs:
         working-directory: upstream
         run: |
           $env:PYTHONPATH = "$PWD/bridge"
-          ./build/runtime/python.exe -B -s -c "from openskydive_bridge import gate,languages; assert languages.language('mn').bcp47=='mn-MN'; assert all(gate._RISKY_ELSEWHERE.search(x) for x in ['Илгээх','Устгах','Төлөх','Send','Delete'][:3]); assert gate._CONFIRM.fullmatch('Зөвшөөрөх')"
+          ./build/runtime/python.exe -B -s -c "from openskydive_bridge import gate,languages,voice_decide; assert voice_decide.hold('Түр зогс!'); assert languages.language('mn').bcp47=='mn-MN'; assert all(gate._RISKY_ELSEWHERE.search(x) for x in ['Илгээх','Устгах','Төлөх']); assert gate._CONFIRM.fullmatch('Зөвшөөрөх')"
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
           Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Get-FileHash | Format-List
+      - name: Smoke-test current-user installation on disposable Windows runner
+        working-directory: upstream
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (!$installer) {throw 'Missing NSIS setup'}
+          $process = Start-Process $installer.FullName -ArgumentList '/S' -PassThru
+          if (!$process.WaitForExit(180000)) {throw 'Installation timed out'}
+          if ($process.ExitCode -ne 0) {throw "NSIS code $($process.ExitCode)"}
+          $app = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter openskydive.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$app) {throw 'Installed executable missing'}
+          Write-Output "Installed $($app.FullName)"
+          $runtime = Join-Path $app.DirectoryName 'bridge/runtime/python.exe'
+          if (!(Test-Path $runtime)) {throw 'Installed runtime missing'}
+          $env:PYTHONPATH = Join-Path $app.DirectoryName 'bridge'
+          & $runtime -s -B -c "from openskydive_bridge.languages import language; assert language('mn').bcp47=='mn-MN'; print('Installed Mongolian bridge OK')"
       - uses: actions/upload-artifact@v4
         with:
           name: openSkydive-MN-Windows-x64
