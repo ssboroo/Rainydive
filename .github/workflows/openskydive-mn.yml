@@ -1,0 +1,39 @@
+name: openSkydive Mongolian Windows
+on:
+  push:
+    branches: [feature/openskydive-mn]
+    paths: ['openskydive-mn/**','.github/workflows/openskydive-mn.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/openSkydive
+          ref: 2e98648687b5978f1aa2affccf30d0ed159c4524
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream/src-tauri
+      - name: Inventory
+        working-directory: upstream
+        run: |
+          git ls-files src/ src-tauri/src/ bridge/openskydive_bridge/ | Select-String 'locale|lang|voice|speech|tray|gate|\.ts$'
+          git grep -n -E 'Language::German|UiLanguage::English|de-DE|\| "de"' -- src src-tauri/src bridge/openskydive_bridge
+          npm ci
+          npm run typecheck
+      - name: Check runtime
+        working-directory: upstream
+        run: ./scripts/bundle-runtime.ps1
