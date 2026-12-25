@@ -1,7 +1,9 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::ffi::OsString;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +26,10 @@ pub enum SpeechError {
     SidecarMissing,
     #[error("Яриа таних процесс амжилтгүй: {0}")]
     ProcessFailed(String),
+    #[error("Яриа таних хугацаа хэтэрлээ ({0} сек)")]
+    Timeout(u64),
+    #[error("Татах хаяг тохируулагдаагүй байна")]
+    NoDownloadUrl,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +94,62 @@ pub fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<bool, SpeechE
     Ok(actual == expected)
 }
 
+/// Catalog id of the recommended multilingual Whisper model (ggml-small.bin).
+pub const DEFAULT_MODEL_ID: &str = "whisper-small-mn";
+/// Catalog id of the lightweight fallback Whisper model (ggml-tiny.bin).
+pub const FAST_MODEL_ID: &str = "whisper-tiny-mn";
+/// Catalog id of the optional custom fine-tuned Mongolian model (rainy-mn.bin).
+pub const CUSTOM_MODEL_ID: &str = "rainy-mn-custom";
+/// Optional env var holding a download URL for the custom rainy-mn.bin model.
+pub const CUSTOM_MODEL_URL_ENV: &str = "RAINYDIVE_CUSTOM_MODEL_URL";
+/// Env var that overrides the whisper.cpp sidecar binary location.
+pub const SPEECH_BIN_ENV: &str = "RAINYDIVE_SPEECH_BIN";
+
+struct CatalogDef {
+    id: &'static str,
+    name_mn: &'static str,
+    filename: &'static str,
+    expected_sha256: &'static str,
+    download_url: &'static str,
+    experimental: bool,
+    note_mn: &'static str,
+}
+
+/// Verified official ggerganov/whisper.cpp GGML models on Hugging Face.
+/// SHA-256 values are the LFS object ids reported by the Hugging Face API and were
+/// confirmed by downloading each file and hashing it.
+fn catalog_defs() -> Vec<CatalogDef> {
+    vec![
+        CatalogDef {
+            id: DEFAULT_MODEL_ID,
+            name_mn: "Whisper Small · Монгол (Зөвлөмж)",
+            filename: "ggml-small.bin",
+            expected_sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+            experimental: false,
+            note_mn: "Олон хэлт Whisper Small · ~488 MB · монгол яриаг найдвартай танина",
+        },
+        CatalogDef {
+            id: FAST_MODEL_ID,
+            name_mn: "Whisper Tiny · Хурдан",
+            filename: "ggml-tiny.bin",
+            expected_sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+            experimental: false,
+            note_mn: "Хөнгөн хурдан хувилбар · ~78 MB · нарийвчлал бага зэрэг буурна",
+        },
+        CatalogDef {
+            id: CUSTOM_MODEL_ID,
+            name_mn: "Rainy MN (Тусгай монгол загвар)",
+            filename: "rainy-mn.bin",
+            expected_sha256: "",
+            download_url: "",
+            experimental: true,
+            note_mn: "Сонголтоор: models хавтас руу rainy-mn.bin хуулах эсвэл тусгай URL-аас татах",
+        },
+    ]
+}
+
 /// Manages offline Mongolian ASR models (Whisper MN default, Moonshine MN experimental).
 #[derive(Debug, Clone)]
 pub struct ModelManager {
@@ -127,47 +189,53 @@ impl ModelManager {
     }
 
     pub fn list_models(&self) -> Vec<ModelInfo> {
-        let defs = [
-            (
-                "whisper_mn",
-                "Whisper MN (Үндсэн офлайн)",
-                "rainy-mn.bin",
-                "",
-                "https://github.com/ssboroo/Rainydive/releases/latest/download/rainy-mn.bin",
-                false,
-                "Офлайн монгол яриаг тогтвортой танина · Шууд горим дэмжинэ",
-            ),
-            (
-                "moonshine_mn",
-                "Moonshine MN (Туршилтын)",
-                "moonshine-mn.onnx",
-                "",
-                "https://github.com/ssboroo/Rainydive/releases/latest/download/moonshine-mn.onnx",
-                true,
-                "Туршилтын хөнгөн загвар — шууд урсгал түр унтарна",
-            ),
-        ];
-
-        defs.into_iter()
-            .map(
-                |(id, name_mn, filename, expected_sha256, download_url, experimental, note_mn)| {
-                    let path = self.models_dir.join(filename);
-                    let meta = fs::metadata(&path).ok();
-                    ModelInfo {
-                        id: id.to_string(),
-                        name_mn: name_mn.to_string(),
-                        filename: filename.to_string(),
-                        installed: meta.as_ref().map(|m| m.is_file() && m.len() > 0).unwrap_or(false),
-                        size_bytes: meta.map(|m| m.len()).unwrap_or(0),
-                        expected_sha256: expected_sha256.to_string(),
-                        download_url: download_url.to_string(),
-                        experimental,
-                        note_mn: note_mn.to_string(),
-                        path: path.display().to_string(),
-                    }
-                },
-            )
+        catalog_defs()
+            .into_iter()
+            .map(|def| {
+                let path = self.models_dir.join(def.filename);
+                let meta = fs::metadata(&path).ok();
+                let download_url = if def.id == CUSTOM_MODEL_ID {
+                    std::env::var(CUSTOM_MODEL_URL_ENV)
+                        .ok()
+                        .map(|u| u.trim().to_string())
+                        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                        .unwrap_or_default()
+                } else {
+                    def.download_url.to_string()
+                };
+                ModelInfo {
+                    id: def.id.to_string(),
+                    name_mn: def.name_mn.to_string(),
+                    filename: def.filename.to_string(),
+                    installed: meta.as_ref().map(|m| m.is_file() && m.len() > 0).unwrap_or(false),
+                    size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+                    expected_sha256: def.expected_sha256.to_string(),
+                    download_url,
+                    experimental: def.experimental,
+                    note_mn: def.note_mn.to_string(),
+                    path: path.display().to_string(),
+                }
+            })
             .collect()
+    }
+
+    /// Pick the GGML model the offline Whisper engine should use.
+    ///
+    /// Preference: an explicitly requested catalog id (when installed) -> the custom
+    /// fine-tuned rainy-mn.bin -> ggml-small.bin (recommended) -> ggml-tiny.bin.
+    pub fn resolve_active_model(&self, preferred_id: Option<&str>) -> Option<ModelInfo> {
+        let models = self.list_models();
+        if let Some(id) = preferred_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(m) = models.iter().find(|m| m.id == id && m.installed) {
+                return Some(m.clone());
+            }
+        }
+        for id in [CUSTOM_MODEL_ID, DEFAULT_MODEL_ID, FAST_MODEL_ID] {
+            if let Some(m) = models.iter().find(|m| m.id == id && m.installed) {
+                return Some(m.clone());
+            }
+        }
+        None
     }
 
     /// Atomically install a model from a local byte stream or HTTP URL:
@@ -259,6 +327,11 @@ impl ModelManager {
         if cancel.is_cancelled() {
             return Err(SpeechError::Cancelled);
         }
+        if url.trim().is_empty() {
+            return Err(SpeechError::NoDownloadUrl);
+        }
+        // ureq follows HTTP redirects by default (Hugging Face resolve URLs redirect
+        // to the CDN), and the streamed body is SHA-256 verified before the atomic rename.
         let resp = ureq::get(url)
             .call()
             .map_err(|e| SpeechError::Download(e.to_string()))?;
@@ -280,43 +353,382 @@ impl ModelManager {
     }
 }
 
-/// Runs the local rainydive-speech sidecar executable with CancelToken support
-/// and applies local «Рэйни» wake-word pre-gating before any command or cloud call.
+/// Default hard timeout for one offline transcription.
+pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Where a discovered whisper.cpp binary came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinarySource {
+    Env,
+    NextToExe,
+    BinSubfolder,
+    UserBin,
+    Path,
+}
+
+impl BinarySource {
+    pub fn kind(self) -> &'static str {
+        match self {
+            BinarySource::Env => "env",
+            BinarySource::NextToExe => "bundled",
+            BinarySource::BinSubfolder => "bundled-bin",
+            BinarySource::UserBin => "user-bin",
+            BinarySource::Path => "path",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredBinary {
+    pub path: PathBuf,
+    pub source: BinarySource,
+}
+
+/// Diagnostics for the offline Whisper engine shown in Settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeechEngineStatus {
+    pub ready: bool,
+    pub binary_path: Option<String>,
+    pub binary_kind: String,
+    pub model_ready: bool,
+    pub active_model_id: String,
+    pub active_model_path: Option<String>,
+    pub hint_mn: String,
+}
+
+fn binary_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["rainydive-speech.exe", "whisper-cli.exe", "rainydive-speech", "whisper-cli"]
+    } else {
+        &["rainydive-speech", "whisper-cli", "rainydive-speech.exe", "whisper-cli.exe"]
+    }
+}
+
+fn first_existing(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
+/// Per-user binary folder: %LOCALAPPDATA%\RainyStudio\Rainydive\bin (Windows)
+/// or ~/.local/share/rainydive/bin (Linux/macOS).
+pub fn user_bin_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("RainyStudio")
+            .join("Rainydive")
+            .join("bin")
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("rainydive")
+            .join("bin")
+    }
+}
+
+/// Discover a real whisper.cpp binary in priority order:
+/// 1. RAINYDIVE_SPEECH_BIN, 2. next to the current executable, 3. bin/ next to it,
+/// 4. the per-user bin folder, 5. the system PATH.
+pub fn discover_speech_binary() -> Option<DiscoveredBinary> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let env_bin = std::env::var_os(SPEECH_BIN_ENV).map(PathBuf::from);
+    let path_var = std::env::var_os("PATH");
+    discover_speech_binary_in(
+        env_bin.as_deref(),
+        exe_dir.as_deref(),
+        &user_bin_dir(),
+        path_var.as_deref(),
+    )
+}
+
+/// Testable core of discover_speech_binary.
+pub fn discover_speech_binary_in(
+    env_bin: Option<&Path>,
+    exe_dir: Option<&Path>,
+    user_bin: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<DiscoveredBinary> {
+    if let Some(p) = env_bin {
+        if p.is_file() {
+            return Some(DiscoveredBinary {
+                path: p.to_path_buf(),
+                source: BinarySource::Env,
+            });
+        }
+    }
+    let names = binary_names();
+    if let Some(dir) = exe_dir {
+        if let Some(p) = first_existing(dir, names) {
+            return Some(DiscoveredBinary {
+                path: p,
+                source: BinarySource::NextToExe,
+            });
+        }
+        if let Some(p) = first_existing(&dir.join("bin"), names) {
+            return Some(DiscoveredBinary {
+                path: p,
+                source: BinarySource::BinSubfolder,
+            });
+        }
+    }
+    if let Some(p) = first_existing(user_bin, names) {
+        return Some(DiscoveredBinary {
+            path: p,
+            source: BinarySource::UserBin,
+        });
+    }
+    if let Some(paths) = path_var {
+        for dir in std::env::split_paths(paths) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some(p) = first_existing(&dir, names) {
+                return Some(DiscoveredBinary {
+                    path: p,
+                    source: BinarySource::Path,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Thread count passed to whisper-cli (-t), clamped to 1..=8.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+}
+
+/// Build real whisper-cli arguments for Mongolian transcription.
+pub fn whisper_cli_args(model_path: &Path, wav_path: &Path, threads: usize) -> Vec<OsString> {
+    vec![
+        OsString::from("-m"),
+        model_path.as_os_str().to_os_string(),
+        OsString::from("-f"),
+        wav_path.as_os_str().to_os_string(),
+        OsString::from("-l"),
+        OsString::from("mn"),
+        OsString::from("--no-timestamps"),
+        OsString::from("-t"),
+        OsString::from(threads.clamp(1, 8).to_string()),
+    ]
+}
+
+fn is_timestamp_tag(inner: &str) -> bool {
+    // e.g. "00:00:00.000 --> 00:00:02.000"
+    let Some((a, b)) = inner.split_once("-->") else {
+        return false;
+    };
+    let ok = |t: &str| {
+        let t = t.trim();
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.' || c == ',')
+    };
+    ok(a) && ok(b)
+}
+
+const NOISE_MARKERS: &[&str] = &[
+    "[blank_audio]",
+    "(blank audio)",
+    "[blank audio]",
+    "[silence]",
+    "(silence)",
+    "(music)",
+    "[music]",
+    "[музыка]",
+    "(музыка)",
+    "[дуу чимээ]",
+    "(дуу чимээ)",
+    "[чимээ]",
+    "[inaudible]",
+    "(inaudible)",
+    "[somber]",
+    "(somber)",
+];
+
+/// Clean raw whisper-cli output: strip timestamp prefixes, drop hallucination /
+/// silence markers, collapse whitespace and trim. Mongolian Cyrillic is preserved.
+pub fn clean_whisper_output(raw: &str) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let mut line = line.trim().to_string();
+        // Drop whisper.cpp log lines that occasionally leak to stdout.
+        if line.starts_with("whisper_") || line.starts_with("ggml_") || line.starts_with("main:") {
+            continue;
+        }
+        // Strip leading [..] timestamp tags.
+        while line.starts_with('[') {
+            let Some(close) = line.find(']') else { break };
+            if is_timestamp_tag(&line[1..close]) {
+                line = line[close + 1..].trim_start().to_string();
+            } else {
+                break;
+            }
+        }
+        for marker in NOISE_MARKERS {
+            line = remove_ci(&line, marker);
+        }
+        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            pieces.push(collapsed);
+        }
+    }
+    pieces.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn remove_ci(text: &str, marker_lower: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let lower = rest.to_lowercase();
+        let Some(pos) = lower.find(marker_lower) else {
+            out.push_str(rest);
+            break;
+        };
+        // Lowercasing can change byte lengths, so map via character counts.
+        let prefix_chars = lower[..pos].chars().count();
+        let marker_chars = marker_lower.chars().count();
+        let byte_start = rest
+            .char_indices()
+            .nth(prefix_chars)
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let byte_end = rest
+            .char_indices()
+            .nth(prefix_chars + marker_chars)
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        out.push_str(&rest[..byte_start]);
+        out.push(' ');
+        rest = &rest[byte_end..];
+    }
+    out
+}
+
+/// Diagnose whether the offline Whisper engine and a Mongolian GGML model are ready.
+pub fn detect_engine_status(models: &ModelManager, active_model_id: Option<&str>) -> SpeechEngineStatus {
+    let binary = discover_speech_binary();
+    detect_engine_status_with(models, active_model_id, binary)
+}
+
+/// Testable core of detect_engine_status with an explicit binary discovery result.
+pub fn detect_engine_status_with(
+    models: &ModelManager,
+    active_model_id: Option<&str>,
+    binary: Option<DiscoveredBinary>,
+) -> SpeechEngineStatus {
+    let active = models.resolve_active_model(active_model_id);
+    let model_ready = active.is_some();
+    let (active_model_id, active_model_path) = match &active {
+        Some(m) => (m.id.clone(), Some(m.path.clone())),
+        None => (
+            active_model_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_MODEL_ID)
+                .to_string(),
+            None,
+        ),
+    };
+    let ready = binary.is_some() && model_ready;
+    let hint_mn = match (binary.is_some(), model_ready) {
+        (true, true) => {
+            let name = active.as_ref().map(|m| m.filename.clone()).unwrap_or_default();
+            format!("Офлайн Whisper бэлэн · {}", name)
+        }
+        (false, true) => "Whisper хөдөлгүүр (rainydive-speech) олдсонгүй".to_string(),
+        (true, false) => "Монгол загвар татагдаагүй байна".to_string(),
+        (false, false) => {
+            "Whisper хөдөлгүүр (rainydive-speech) олдсонгүй · Монгол загвар татагдаагүй байна".to_string()
+        }
+    };
+    SpeechEngineStatus {
+        ready,
+        binary_kind: binary
+            .as_ref()
+            .map(|b| b.source.kind().to_string())
+            .unwrap_or_else(|| "missing".to_string()),
+        binary_path: binary.map(|b| b.path.display().to_string()),
+        model_ready,
+        active_model_id,
+        active_model_path,
+        hint_mn,
+    }
+}
+
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn read_pipe<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+/// Runs the local whisper.cpp sidecar (rainydive-speech / whisper-cli) with a strict
+/// timeout and CancelToken polling that kills the child process immediately, then
+/// applies local «Рэйни» wake-word pre-gating before any command or cloud call.
 #[derive(Debug, Clone)]
 pub struct OfflineSpeechRunner {
-    sidecar_path: Option<PathBuf>,
+    binary: Option<DiscoveredBinary>,
     models_dir: PathBuf,
+    timeout: Duration,
 }
 
 impl OfflineSpeechRunner {
     pub fn discover(models_dir: impl Into<PathBuf>) -> Self {
-        let models_dir = models_dir.into();
-        let exe_name = if cfg!(windows) {
-            "rainydive-speech.exe"
-        } else {
-            "rainydive-speech"
-        };
-
-        let candidates = [
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join(exe_name))),
-            Some(models_dir.join(exe_name)),
-        ];
-
-        let sidecar_path = candidates
-            .into_iter()
-            .flatten()
-            .find(|p| p.is_file());
-
         Self {
-            sidecar_path,
-            models_dir,
+            binary: discover_speech_binary(),
+            models_dir: models_dir.into(),
+            timeout: TRANSCRIBE_TIMEOUT,
         }
     }
 
+    pub fn with_binary(models_dir: impl Into<PathBuf>, binary: Option<DiscoveredBinary>) -> Self {
+        Self {
+            binary,
+            models_dir: models_dir.into(),
+            timeout: TRANSCRIBE_TIMEOUT,
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     pub fn sidecar_available(&self) -> bool {
-        self.sidecar_path.as_ref().map(|p| p.is_file()).unwrap_or(false)
+        self.binary.as_ref().map(|b| b.path.is_file()).unwrap_or(false)
+    }
+
+    pub fn sidecar_path(&self) -> Option<&Path> {
+        self.binary.as_ref().map(|b| b.path.as_path())
+    }
+
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
     }
 
     /// Apply local wake-word filtering BEFORE any command execution or cloud escalation.
@@ -341,7 +753,33 @@ impl OfflineSpeechRunner {
         }
     }
 
-    /// Invoke local sidecar to transcribe a 16kHz WAV file offline.
+    /// Run the binary with --help to confirm it actually starts (DLLs present etc.).
+    pub fn probe(&self, cancel: &CancelToken) -> Result<String, SpeechError> {
+        let bin = self.binary.as_ref().ok_or(SpeechError::SidecarMissing)?;
+        let mut cmd = Command::new(&bin.path);
+        cmd.arg("--help");
+        let (ok, stdout, stderr) = run_child(cmd, Duration::from_secs(15), cancel)?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+        let lower = text.to_lowercase();
+        if !ok && !lower.contains("usage") {
+            return Err(SpeechError::ProcessFailed(text.trim().chars().take(300).collect()));
+        }
+        let version = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("whisper-cli")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        Ok(version)
+    }
+
+    /// Invoke whisper-cli to transcribe a 16kHz WAV file offline in Mongolian.
     pub fn transcribe_wav(
         &self,
         wav_path: &Path,
@@ -352,31 +790,70 @@ impl OfflineSpeechRunner {
         if cancel.is_cancelled() {
             return Err(SpeechError::Cancelled);
         }
-        let sidecar = self
-            .sidecar_path
-            .as_ref()
-            .ok_or(SpeechError::SidecarMissing)?;
+        let bin = self.binary.as_ref().ok_or(SpeechError::SidecarMissing)?;
         let model_path = self.models_dir.join(model_filename);
-
-        let output = Command::new(sidecar)
-            .arg("--model")
-            .arg(&model_path)
-            .arg("--wav")
-            .arg(wav_path)
-            .output()
-            .map_err(|e| SpeechError::ProcessFailed(e.to_string()))?;
-
-        if cancel.is_cancelled() {
-            return Err(SpeechError::Cancelled);
-        }
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).to_string();
-            return Err(SpeechError::ProcessFailed(err));
+        if !model_path.is_file() {
+            return Err(SpeechError::ProcessFailed(format!(
+                "Монгол загвар ({}) олдсонгүй",
+                model_filename
+            )));
         }
 
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let mut cmd = Command::new(&bin.path);
+        cmd.args(whisper_cli_args(&model_path, wav_path, default_threads()));
+        if let Some(dir) = bin.path.parent() {
+            cmd.current_dir(dir);
+        }
+        let (ok, stdout, stderr) = run_child(cmd, self.timeout, cancel)?;
+        if !ok {
+            let err = String::from_utf8_lossy(&stderr).trim().to_string();
+            return Err(SpeechError::ProcessFailed(err.chars().take(300).collect()));
+        }
+
+        let text = clean_whisper_output(&String::from_utf8_lossy(&stdout));
         Ok(Self::gate_transcript(&text, require_wake_word))
     }
+}
+
+/// Spawn a child process, draining stdout/stderr on threads, and poll for exit while
+/// honouring the timeout and CancelToken (both kill the child immediately).
+fn run_child(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Result<(bool, Vec<u8>, Vec<u8>), SpeechError> {
+    hide_console(&mut cmd);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| SpeechError::ProcessFailed(e.to_string()))?;
+    let out_handle = read_pipe(child.stdout.take());
+    let err_handle = read_pipe(child.stderr.take());
+    let started = Instant::now();
+
+    let status = loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SpeechError::Cancelled);
+        }
+        if started.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SpeechError::Timeout(timeout.as_secs()));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(SpeechError::ProcessFailed(e.to_string()));
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok((status.success(), stdout, stderr))
 }
 
 
@@ -425,7 +902,7 @@ mod tests {
         // Valid install
         let installed = mgr
             .install_model_from_reader(
-                "whisper_mn",
+                "rainy-mn-custom",
                 "rainy-mn.bin",
                 &payload[..],
                 Some(payload.len() as u64),
@@ -438,15 +915,15 @@ mod tests {
         assert!(verify_sha256(&installed, &good_hash).unwrap());
 
         let models = mgr.list_models();
-        let whisper = models.iter().find(|m| m.id == "whisper_mn").unwrap();
+        let whisper = models.iter().find(|m| m.id == "rainy-mn-custom").unwrap();
         assert!(whisper.installed);
         assert_eq!(whisper.size_bytes, payload.len() as u64);
 
         // Hash mismatch must fail AND remove .part file
         let err = mgr
             .install_model_from_reader(
-                "moonshine_mn",
-                "moonshine-mn.onnx",
+                "whisper-tiny-mn",
+                "ggml-tiny.bin",
                 &payload[..],
                 Some(payload.len() as u64),
                 "0000000000000000000000000000000000000000000000000000000000000000",
@@ -455,8 +932,8 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, SpeechError::HashMismatch { .. }));
-        assert!(!dir.path().join("moonshine-mn.onnx.part").exists());
-        assert!(!dir.path().join("moonshine-mn.onnx").exists());
+        assert!(!dir.path().join("ggml-tiny.bin.part").exists());
+        assert!(!dir.path().join("ggml-tiny.bin").exists());
     }
 
     #[test]
@@ -479,5 +956,216 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
         assert_eq!(i16::from_le_bytes(wav[48..50].try_into().unwrap()), -i16::MAX);
         assert_eq!(i16::from_le_bytes(wav[50..52].try_into().unwrap()), i16::MAX);
+    }
+
+    #[test]
+    fn builds_whisper_cli_arguments_for_mongolian() {
+        let args = whisper_cli_args(Path::new("/m/ggml-small.bin"), Path::new("/tmp/a.wav"), 4);
+        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(
+            args,
+            vec!["-m", "/m/ggml-small.bin", "-f", "/tmp/a.wav", "-l", "mn", "--no-timestamps", "-t", "4"]
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("-l mn"));
+        assert!(joined.contains("--no-timestamps"));
+        let clamped = whisper_cli_args(Path::new("m"), Path::new("w"), 64);
+        assert_eq!(clamped.last().unwrap().to_string_lossy(), "8");
+    }
+
+    #[test]
+    fn cleans_whisper_output_timestamps_and_markers() {
+        let raw = "[00:00:00.000 --> 00:00:02.000]   Рэйни, Excel нэгтгэ\n[00:00:02.000 --> 00:00:03.500]  өнөөдөр\n";
+        assert_eq!(clean_whisper_output(raw), "Рэйни, Excel нэгтгэ өнөөдөр");
+
+        assert_eq!(clean_whisper_output("[BLANK_AUDIO]"), "");
+        assert_eq!(clean_whisper_output(" (blank audio) \n"), "");
+        assert_eq!(clean_whisper_output("[SILENCE]"), "");
+        assert_eq!(clean_whisper_output("(music)"), "");
+        assert_eq!(clean_whisper_output("[музыка]"), "");
+        assert_eq!(clean_whisper_output("[дуу чимээ]"), "");
+        assert_eq!(
+            clean_whisper_output("[00:00:00.000 --> 00:00:01.000] (Музыка) Сайн байна уу [Дуу чимээ]"),
+            "Сайн байна уу"
+        );
+        // Mongolian Cyrillic, punctuation and case are preserved; whitespace collapses.
+        assert_eq!(
+            clean_whisper_output("   Өнөөдөр    цаг   агаар   ямар   байна?  Үү, Өө!  "),
+            "Өнөөдөр цаг агаар ямар байна? Үү, Өө!"
+        );
+        assert_eq!(clean_whisper_output("whisper_init_state: ok\nСайн уу"), "Сайн уу");
+    }
+
+    #[test]
+    fn discovers_binary_in_priority_order() {
+        let root = tempdir().unwrap();
+        let exe_dir = root.path().join("app");
+        let user_bin = root.path().join("user-bin");
+        let path_dir = root.path().join("path");
+        for d in [&exe_dir, &exe_dir.join("bin"), &user_bin, &path_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let path_var = std::env::join_paths([path_dir.clone()]).unwrap();
+        let name = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
+
+        assert!(discover_speech_binary_in(None, Some(&exe_dir), &user_bin, Some(&path_var)).is_none());
+
+        fs::write(path_dir.join(name), b"x").unwrap();
+        let found = discover_speech_binary_in(None, Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::Path);
+
+        fs::write(user_bin.join(name), b"x").unwrap();
+        let found = discover_speech_binary_in(None, Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::UserBin);
+
+        let bundled = if cfg!(windows) { "rainydive-speech.exe" } else { "rainydive-speech" };
+        fs::write(exe_dir.join("bin").join(bundled), b"x").unwrap();
+        let found = discover_speech_binary_in(None, Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::BinSubfolder);
+
+        fs::write(exe_dir.join(bundled), b"x").unwrap();
+        let found = discover_speech_binary_in(None, Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::NextToExe);
+
+        let env_bin = root.path().join("custom-speech");
+        fs::write(&env_bin, b"x").unwrap();
+        let found =
+            discover_speech_binary_in(Some(&env_bin), Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::Env);
+        // A missing env override falls through to the next candidate.
+        let missing = root.path().join("nope");
+        let found =
+            discover_speech_binary_in(Some(&missing), Some(&exe_dir), &user_bin, Some(&path_var)).unwrap();
+        assert_eq!(found.source, BinarySource::NextToExe);
+    }
+
+    #[test]
+    fn reports_engine_status_for_missing_binary_missing_model_and_ready() {
+        let dir = tempdir().unwrap();
+        let mgr = ModelManager::new(dir.path());
+        let bin = DiscoveredBinary {
+            path: dir.path().join("rainydive-speech"),
+            source: BinarySource::BinSubfolder,
+        };
+
+        let none = detect_engine_status_with(&mgr, None, None);
+        assert!(!none.ready);
+        assert_eq!(none.binary_kind, "missing");
+        assert_eq!(none.active_model_id, "whisper-small-mn");
+        assert!(none.hint_mn.contains("олдсонгүй"));
+
+        let missing_binary = detect_engine_status_with(&mgr, None, None);
+        assert!(!missing_binary.model_ready);
+
+        fs::write(dir.path().join("ggml-small.bin"), b"ggml").unwrap();
+        let no_engine = detect_engine_status_with(&mgr, None, None);
+        assert!(!no_engine.ready);
+        assert!(no_engine.model_ready);
+        assert_eq!(no_engine.hint_mn, "Whisper хөдөлгүүр (rainydive-speech) олдсонгүй");
+
+        let empty_dir = tempdir().unwrap();
+        let empty_mgr = ModelManager::new(empty_dir.path());
+        let no_model = detect_engine_status_with(&empty_mgr, None, Some(bin.clone()));
+        assert!(!no_model.ready);
+        assert!(!no_model.model_ready);
+        assert_eq!(no_model.hint_mn, "Монгол загвар татагдаагүй байна");
+
+        let ready = detect_engine_status_with(&mgr, None, Some(bin.clone()));
+        assert!(ready.ready);
+        assert_eq!(ready.binary_kind, "bundled-bin");
+        assert_eq!(ready.active_model_id, "whisper-small-mn");
+        assert!(ready.hint_mn.starts_with("Офлайн Whisper бэлэн"));
+
+        // Custom fine-tune takes priority when present.
+        fs::write(dir.path().join("rainy-mn.bin"), b"ggml").unwrap();
+        let custom = detect_engine_status_with(&mgr, None, Some(bin.clone()));
+        assert_eq!(custom.active_model_id, "rainy-mn-custom");
+        // Explicit preference wins when installed.
+        let tiny_pref = detect_engine_status_with(&mgr, Some("whisper-tiny-mn"), Some(bin));
+        assert_eq!(tiny_pref.active_model_id, "rainy-mn-custom");
+        fs::write(dir.path().join("ggml-tiny.bin"), b"ggml").unwrap();
+        let tiny_pref = detect_engine_status_with(
+            &mgr,
+            Some("whisper-tiny-mn"),
+            Some(DiscoveredBinary {
+                path: dir.path().join("x"),
+                source: BinarySource::Path,
+            }),
+        );
+        assert_eq!(tiny_pref.active_model_id, "whisper-tiny-mn");
+    }
+
+    #[test]
+    fn catalog_has_verified_sha256_and_hugging_face_urls() {
+        let dir = tempdir().unwrap();
+        let models = ModelManager::new(dir.path()).list_models();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["whisper-small-mn", "whisper-tiny-mn", "rainy-mn-custom"]);
+        for m in models.iter().filter(|m| m.id != "rainy-mn-custom") {
+            assert_eq!(m.expected_sha256.len(), 64, "{}", m.id);
+            assert!(m.expected_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert!(m.download_url.starts_with("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"));
+        }
+        let small = models.iter().find(|m| m.id == "whisper-small-mn").unwrap();
+        assert_eq!(small.filename, "ggml-small.bin");
+        assert_eq!(
+            small.expected_sha256,
+            "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+        );
+        let tiny = models.iter().find(|m| m.id == "whisper-tiny-mn").unwrap();
+        assert_eq!(tiny.filename, "ggml-tiny.bin");
+        assert_eq!(
+            tiny.expected_sha256,
+            "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_fake_whisper_cli_and_kills_on_cancel_or_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("rainydive-speech");
+        fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo 'usage: whisper-cli'; exit 0; fi\nfor a in \"$@\"; do if [ \"$a\" = \"sleep\" ]; then sleep 30; fi; done\ncase \"$*\" in *slow*) sleep 30;; esac\nprintf '[00:00:00.000 --> 00:00:02.000]  Рэйни, тооны машин нээ\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.path().join("ggml-small.bin"), b"ggml").unwrap();
+        let wav = dir.path().join("a.wav");
+        fs::write(&wav, encode_wav_16k_mono(&[0.0; 1600])).unwrap();
+        let slow = dir.path().join("slow.wav");
+        fs::write(&slow, b"slow").unwrap();
+
+        let stop = EmergencyStop::new();
+        let token = stop.token();
+        let runner = OfflineSpeechRunner::with_binary(
+            dir.path(),
+            Some(DiscoveredBinary { path: script.clone(), source: BinarySource::Env }),
+        );
+        assert!(runner.probe(&token).unwrap().contains("usage"));
+        let t = runner.transcribe_wav(&wav, "ggml-small.bin", true, &token).unwrap();
+        assert_eq!(t.raw_text, "Рэйни, тооны машин нээ");
+        assert!(t.wake_word_matched);
+        assert_eq!(t.command_text.as_deref(), Some("тооны машин нээ"));
+
+        let timed = runner.clone().with_timeout(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = timed.transcribe_wav(&slow, "ggml-small.bin", false, &token).unwrap_err();
+        assert!(matches!(err, SpeechError::Timeout(_)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let stop2 = EmergencyStop::new();
+        let token2 = stop2.token();
+        let canceller = stop2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            canceller.trigger();
+        });
+        let started = Instant::now();
+        let err = runner.transcribe_wav(&slow, "ggml-small.bin", false, &token2).unwrap_err();
+        assert!(matches!(err, SpeechError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

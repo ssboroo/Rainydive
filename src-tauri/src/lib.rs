@@ -7,7 +7,8 @@ use rainydive_core::{
     CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, WindowCommand, ModelInfo,
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
-    SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono,
+    SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
+    detect_engine_status, FAST_MODEL_ID,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
@@ -303,11 +304,15 @@ fn set_audio_status(app: &AppHandle, state: &SharedState, message: &str) {
     emit_state(app, state);
 }
 
-fn model_filename(model: &OfflineSpeechModel) -> &'static str {
-    match model {
-        OfflineSpeechModel::MoonshineMnExperimental => "moonshine-mn.onnx",
-        OfflineSpeechModel::WhisperMn => "rainy-mn.bin",
-    }
+/// Resolve the installed GGML model file for the offline whisper.cpp engine.
+/// Whisper (default) prefers the custom rainy-mn.bin, then ggml-small.bin, then ggml-tiny.bin.
+/// The experimental Moonshine choice maps to the fast ggml-tiny.bin when installed.
+fn resolve_model_filename(models: &ModelManager, model: &OfflineSpeechModel) -> Option<String> {
+    let preferred = match model {
+        OfflineSpeechModel::MoonshineMnExperimental => Some(FAST_MODEL_ID),
+        OfflineSpeechModel::WhisperMn => None,
+    };
+    models.resolve_active_model(preferred).map(|m| m.filename)
 }
 
 /// Start the background worker that turns completed VAD speech segments into commands.
@@ -343,13 +348,10 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     emit_voice_state(app, "transcribing");
 
     let settings = state.personal.load_settings();
-    let filename = model_filename(&settings.offline_speech_model);
     let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
-    let model_installed = state
-        .models
-        .list_models()
-        .iter()
-        .any(|m| m.filename == filename && m.installed);
+    let resolved = resolve_model_filename(&state.models, &settings.offline_speech_model);
+    let model_installed = resolved.is_some();
+    let filename = resolved.unwrap_or_else(|| "ggml-small.bin".to_string());
 
     if !runner.sidecar_available() {
         set_audio_status(
@@ -389,7 +391,7 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
 
     let token = state.stop.token();
     // Transcribe without the gate first so the UI can report whether «Рэйни» was heard.
-    let transcript = runner.transcribe_wav(&wav_path, filename, false, &token);
+    let transcript = runner.transcribe_wav(&wav_path, &filename, false, &token);
     let _ = fs::remove_file(&wav_path);
 
     let transcript = match transcript {
@@ -608,6 +610,48 @@ fn download_model(
         .into_iter()
         .find(|m| m.id == model_id)
         .ok_or_else(|| "Загвар суусан ч мэдээлэл олдсонгүй".to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SpeechEngineTest {
+    status: SpeechEngineStatus,
+    probe_ok: bool,
+    message_mn: String,
+}
+
+#[tauri::command]
+fn get_speech_engine_status(state: State<'_, Arc<SharedState>>) -> SpeechEngineStatus {
+    detect_engine_status(&state.models, None)
+}
+
+#[tauri::command]
+fn test_speech_engine(state: State<'_, Arc<SharedState>>) -> SpeechEngineTest {
+    let status = detect_engine_status(&state.models, None);
+    if status.binary_path.is_none() {
+        return SpeechEngineTest {
+            message_mn: status.hint_mn.clone(),
+            status,
+            probe_ok: false,
+        };
+    }
+    let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
+    let token = state.stop.token();
+    match runner.probe(&token) {
+        Ok(_) => SpeechEngineTest {
+            message_mn: if status.model_ready {
+                status.hint_mn.clone()
+            } else {
+                "Whisper хөдөлгүүр ажиллаж байна · Монгол загвар татагдаагүй байна".to_string()
+            },
+            status,
+            probe_ok: true,
+        },
+        Err(err) => SpeechEngineTest {
+            message_mn: format!("Whisper хөдөлгүүр ажиллуулж чадсангүй: {}", err),
+            status,
+            probe_ok: false,
+        },
+    }
 }
 
 #[tauri::command]
@@ -1178,6 +1222,8 @@ pub fn run() {
             get_voice_prefs,
             set_voice_prefs,
             speak_test,
+            get_speech_engine_status,
+            test_speech_engine,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");

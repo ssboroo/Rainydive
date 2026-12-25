@@ -38,12 +38,17 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace --locked
 
+      - name: Fetch whisper.cpp offline speech sidecar (rainydive-speech.exe)
+        shell: pwsh
+        run: pwsh -File scripts/fetch-whisper-sidecar.ps1
+
       - name: Build Windows installers (NSIS .exe + WiX .msi)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          args: --bundles nsis,msi
+          # Release-only config override bundles sidecar-bundle/bin/* into bin/ next to the app.
+          args: --bundles nsis,msi --config src-tauri/tauri.release.conf.json
           tagName: ${{ startsWith(github.ref, 'refs/tags/v2.') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/v2.') && format('RAINYDIVE {0}', github.ref_name) || '' }}
           releaseBody: "RAINYDIVE v2 — RAINY STUDIO. Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101"

@@ -23,6 +23,7 @@ import type {
   CloudSttProvider,
   DownloadProgress,
   ModelInfo,
+  SpeechEngineStatus,
 } from "../lib/types";
 
 interface SettingsPrivacyProps {
@@ -62,6 +63,9 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     wake_word_enabled: settings.wake_word_enabled,
   });
   const [speakNote, setSpeakNote] = useState<string | null>(null);
+  const [engine, setEngine] = useState<SpeechEngineStatus | null>(null);
+  const [engineNote, setEngineNote] = useState<string | null>(null);
+  const [engineChecking, setEngineChecking] = useState(false);
 
   useEffect(() => {
     let unsubProgress: (() => void) | undefined;
@@ -70,7 +74,9 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       bridge.getModels(),
       bridge.getAutostart(),
       bridge.getVoicePrefs(),
-    ]).then(([devs, mods, auto, prefs]) => {
+      bridge.getSpeechEngineStatus(),
+    ]).then(([devs, mods, auto, prefs, eng]) => {
+      setEngine(eng);
       setVoice(prefs);
       setDevices(devs);
       if (!selectedMic) {
@@ -106,6 +112,9 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     try {
       const updated = await bridge.downloadModel(modelId, (p) => setProgress(p));
       setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setEngine(await bridge.getSpeechEngineStatus());
+    } catch (err) {
+      setEngineNote(String(err));
     } finally {
       setDownloadingId(null);
       setProgress(null);
@@ -127,6 +136,21 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     const ok = await bridge.speakTest();
     setSpeakNote(ok ? "«Сайн байна уу, би Рэйни байна.»" : "Дуут хариу дуугүй байна");
     setTimeout(() => setSpeakNote(null), 2500);
+  };
+
+  const handleCheckEngine = async () => {
+    if (engineChecking) return;
+    setEngineChecking(true);
+    try {
+      const result = await bridge.testSpeechEngine();
+      setEngine(result.status);
+      setEngineNote(result.message_mn);
+      setModels(await bridge.getModels());
+    } catch (err) {
+      setEngineNote(String(err));
+    } finally {
+      setEngineChecking(false);
+    }
   };
 
   const isOffline = settings.mode === "offline";
@@ -167,9 +191,9 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       </div>
 
       {/* Row 2: Microphone & Offline ASR Model Manager + System & Hotkeys */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
         {/* Microphone & Offline Models */}
-        <div className="lg:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
+        <div className="md:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Mic className="w-4 h-4 text-[#1764FF]" />
@@ -209,64 +233,97 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {models.map((m) => {
               const isBusy = downloadingId === m.id;
+              const canDownload = Boolean(m.download_url);
               return (
                 <div
                   key={m.id}
-                  className="px-3 py-2 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06] flex items-center justify-between gap-2"
+                  className="px-3 py-1.5 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06] flex items-center justify-between gap-2"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[#111827] truncate">
-                        {m.filename}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-semibold text-[#111827] shrink-0">{m.filename}</span>
+                      <span
+                        className={
+                          "text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0 " +
+                          (m.experimental
+                            ? "bg-amber-500/15 text-amber-700"
+                            : m.id === "whisper-small-mn"
+                              ? "bg-[#1764FF]/10 text-[#1764FF]"
+                              : "bg-[#111827]/[0.06] text-[#8E8E93]")
+                        }
+                      >
+                        {m.experimental ? "Тусгай" : m.id === "whisper-small-mn" ? "Зөвлөмж" : "Хурдан"}
                       </span>
-                      {m.experimental ? (
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700">
-                          Туршилтын
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#1764FF]/10 text-[#1764FF]">
-                          Whisper MN
-                        </span>
-                      )}
+                      <span className="text-[10.5px] text-[#8E8E93] truncate">{m.note_mn}</span>
                     </div>
-                    <div className="text-[10.5px] text-[#8E8E93] truncate">{m.note_mn}</div>
                     {isBusy && progress && (
                       <div className="mt-1 h-1.5 w-full rounded-full bg-[#111827]/10 overflow-hidden">
                         <div
                           className="h-full bg-[#1764FF] transition-all"
-                          style={{ width: `${progress.percent}%` }}
+                          style={{ width: (progress.percent) + "%" }}
                         />
                       </div>
                     )}
                   </div>
 
                   {m.installed ? (
-                    <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 shrink-0">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 shrink-0">
                       <CheckCircle2 className="w-3 h-3" />
                       <span>Бэлэн</span>
                     </span>
-                  ) : (
+                  ) : canDownload ? (
                     <button
                       type="button"
                       disabled={Boolean(downloadingId)}
                       onClick={() => void handleDownloadModel(m.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1764FF] text-white text-[11px] font-medium hover:bg-[#1252D6] disabled:opacity-50 shrink-0 transition"
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#1764FF] text-white text-[11px] font-medium hover:bg-[#1252D6] disabled:opacity-50 shrink-0 transition"
                     >
                       <Download className="w-3 h-3" />
-                      <span>{isBusy ? `${progress?.percent ?? 0}%` : "Татах"}</span>
+                      <span>{isBusy ? (progress?.percent ?? 0) + "%" : "Татах"}</span>
                     </button>
+                  ) : (
+                    <span
+                      className="text-[10.5px] font-medium px-2 py-0.5 rounded-lg bg-[#111827]/[0.06] text-[#8E8E93] shrink-0"
+                      title="models хавтас руу rainy-mn.bin файлыг хуулна уу"
+                    >
+                      Гараар
+                    </span>
                   )}
                 </div>
               );
             })}
           </div>
+
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Cpu className="w-3.5 h-3.5 text-[#1764FF] shrink-0" />
+              <span className="text-[11.5px] font-medium text-[#111827] whitespace-nowrap">Whisper хөдөлгүүр</span>
+              <span
+                className={
+                  "text-[10.5px] font-semibold px-2 py-0.5 rounded-full truncate " +
+                  (engine?.ready ? "bg-emerald-500/12 text-emerald-700" : "bg-amber-500/15 text-amber-700")
+                }
+                title={engine?.binary_path ?? undefined}
+              >
+                {engine ? (engineNote ?? engine.hint_mn) : "Шалгаж байна…"}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={engineChecking}
+              onClick={() => void handleCheckEngine()}
+              className="px-2 py-0.5 rounded-md bg-white border border-[#1764FF]/25 text-[10.5px] font-semibold text-[#1764FF] hover:bg-[#1764FF]/10 disabled:opacity-50 shrink-0 transition"
+            >
+              {engineChecking ? "…" : "Шалгах"}
+            </button>
+          </div>
         </div>
 
         {/* System, Auto-Start & Global Hotkeys */}
-        <div className="lg:col-span-5 studio-surface rounded-2xl p-3.5 flex flex-col justify-between space-y-2">
+        <div className="md:col-span-5 studio-surface rounded-2xl p-3.5 flex flex-col justify-between space-y-2">
           <div className="space-y-2.5">
             <div className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#1764FF]" />
@@ -370,8 +427,8 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       </div>
 
       {/* Row 3: DPAPI Vault + Cloud STT + RAINY STUDIO Official Contact */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-        <div className="lg:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div className="md:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[#1764FF]" />
@@ -429,7 +486,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
           )}
         </div>
 
-        <div className="lg:col-span-5 space-y-3">
+        <div className="md:col-span-5 space-y-3">
           <div className="studio-surface rounded-2xl p-3.5 space-y-2">
             <h3 className="text-[13px] font-semibold text-[#111827]">Cloud яриа танилт (STT)</h3>
             <div className="grid grid-cols-3 gap-1.5">

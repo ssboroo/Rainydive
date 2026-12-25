@@ -19,3 +19,6 @@ Thumbs.db
 /src-tauri/gen/schemas
 /src-tauri/icons/*.png
 /src-tauri/icons/*.ico
+
+# Downloaded whisper.cpp sidecar (release bundling only)
+/src-tauri/sidecar-bundle/

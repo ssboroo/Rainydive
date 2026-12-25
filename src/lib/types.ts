@@ -73,6 +73,22 @@ export interface ModelInfo {
   path: string;
 }
 
+export interface SpeechEngineStatus {
+  ready: boolean;
+  binary_path: string | null;
+  binary_kind: string;
+  model_ready: boolean;
+  active_model_id: string;
+  active_model_path: string | null;
+  hint_mn: string;
+}
+
+export interface SpeechEngineTest {
+  status: SpeechEngineStatus;
+  probe_ok: boolean;
+  message_mn: string;
+}
+
 export interface DownloadProgress {
   model_id: string;
   downloaded_bytes: number;

@@ -36,3 +36,10 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 
 - Tag үүсгэж push хийх: `git tag v2.0.0-alpha.1 && git push origin v2.0.0-alpha.1` — `v2-release` workflow нь Windows `.exe` болон `.msi` суулгагчийг бүтээж, `SHA256SUMS.txt`-ийн хамт GitHub Release-д нийтэлнэ.
 - Эсвэл GitHub → Actions → **Rainydive v2 Windows Release** → **Run workflow** (`workflow_dispatch`) сонгоход суулгагчид Release үүсгэлгүйгээр workflow artifact болж хадгалагдана.
+
+## Офлайн Whisper хөдөлгүүр (whisper.cpp sidecar)
+
+- Windows суулгагч (.exe / .msi) нь албан ёсны **ggml-org/whisper.cpp `b5907`** хувилбарын `whisper-cli.exe`-г `rainydive-speech.exe` нэрээр, шаардлагатай `whisper.dll`, `ggml.dll`, `ggml-base.dll`, `ggml-cpu-*.dll` сангуудын хамт аппын хажуугийн `bin/` хавтаст дагалдуулна. Release workflow нь `scripts/fetch-whisper-sidecar.ps1`-ээр татаж SHA-256-г шалгаад `src-tauri/tauri.release.conf.json` тохиргоогоор багцална.
+- Хөдөлгүүрийг дараах дарааллаар хайна: `RAINYDIVE_SPEECH_BIN` → аппын хажууд → `bin/` → `%LOCALAPPDATA%\RainyStudio\Rainydive\bin\` → PATH. Linux/macOS хөгжүүлэлтэд `scripts/fetch-whisper-sidecar.sh` ашиглана.
+- Монгол GGML загварууд (Hugging Face `ggerganov/whisper.cpp`, SHA-256 шалгалттай): **`ggml-small.bin`** (~488 MB, зөвлөмж) ба **`ggml-tiny.bin`** (~78 MB, хурдан). Тусгайлан монголоор сургасан `rainy-mn.bin`-ийг models хавтаст гараар хуулж болно.
+- Танихдаа `rainydive-speech -m <загвар> -f <wav> -l mn --no-timestamps` гэж дуудаж, гаралтын хугацааны тэмдэглэгээ болон `[BLANK_AUDIO]` зэрэг хоосон тэмдэглэгээг цэвэрлэнэ. Тохиргооны **Whisper хөдөлгүүр → Шалгах** товчоор төлөвийг шалгана.

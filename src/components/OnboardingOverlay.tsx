@@ -58,7 +58,14 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ state, onF
     return () => unsub?.();
   }, []);
 
-  const whisper = models.find((m) => m.id === "whisper_mn") ?? models[0];
+  // Verified default: multilingual Whisper Small (ggml-small.bin); Tiny is the quick option.
+  const small = models.find((m) => m.id === "whisper-small-mn") ?? models[0];
+  const tiny = models.find((m) => m.id === "whisper-tiny-mn");
+  const installedModel =
+    [small, tiny, ...models].find((m) => m?.installed && m.id !== "rainy-mn-custom") ??
+    models.find((m) => m.installed);
+  const [choice, setChoice] = useState<"whisper-small-mn" | "whisper-tiny-mn">("whisper-small-mn");
+  const whisper = installedModel ?? (choice === "whisper-tiny-mn" ? (tiny ?? small) : small);
 
   const download = async () => {
     if (!whisper || downloading) return;
@@ -157,7 +164,9 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ state, onF
                   <div className="text-[12.5px] font-semibold text-[#111827] truncate">
                     {whisper?.filename ?? "rainy-mn.bin"}
                   </div>
-                  <div className="text-[10.5px] text-[#8E8E93]">Whisper MN · SHA-256 шалгалттай</div>
+                  <div className="text-[10.5px] text-[#8E8E93]">
+                    {whisper?.id === "whisper-tiny-mn" ? "Whisper Tiny · ~78 MB" : "Whisper Small · ~488 MB"} · SHA-256 шалгалттай
+                  </div>
                 </div>
                 {whisper?.installed ? (
                   <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 shrink-0">
@@ -182,6 +191,31 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ state, onF
                 </div>
               )}
             </div>
+            {!installedModel && tiny && (
+              <div className="w-full grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Загвар сонгох">
+                {([
+                  ["whisper-small-mn", "Small · Зөвлөмж"],
+                  ["whisper-tiny-mn", "Tiny · Хурдан"],
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={choice === id}
+                    disabled={downloading}
+                    onClick={() => setChoice(id)}
+                    className={
+                      "h-8 rounded-xl text-[11.5px] font-semibold border transition " +
+                      (choice === id
+                        ? "bg-[#1764FF]/[0.09] border-[#1764FF]/45 text-[#1764FF]"
+                        : "bg-white border-[#111827]/[0.08] text-[#8E8E93] hover:text-[#111827]")
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             {!whisper?.installed && (
               <button
                 type="button"

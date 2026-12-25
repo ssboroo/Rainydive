@@ -21,5 +21,7 @@ pub use personal::{
 pub use secret::SecretStore;
 pub use speech::{
     compute_sha256, verify_sha256, DownloadProgress, ModelInfo, ModelManager, OfflineSpeechRunner,
-    SpeechError, SpeechTranscript, encode_wav_16k_mono,
+    SpeechError, SpeechTranscript, encode_wav_16k_mono, SpeechEngineStatus, DiscoveredBinary,
+    BinarySource, detect_engine_status, detect_engine_status_with, discover_speech_binary,
+    clean_whisper_output, whisper_cli_args, DEFAULT_MODEL_ID, FAST_MODEL_ID, CUSTOM_MODEL_ID,
 };

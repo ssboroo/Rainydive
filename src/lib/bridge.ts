@@ -25,7 +25,8 @@ import type {
   UiElementNode,
   VoicePrefs,
   VoiceState,
-  TranscriptEvent,
+  TranscriptEvent,  SpeechEngineStatus,
+  SpeechEngineTest,
 } from "./types";
 
 declare global {
@@ -645,6 +646,62 @@ const simAgent = {
   },
 };
 
+// Browser preview only: simulated GGML catalog mirroring the Rust ModelManager.
+const previewModels: ModelInfo[] = [
+  {
+    id: "whisper-small-mn",
+    name_mn: "Whisper Small · Монгол (Зөвлөмж)",
+    filename: "ggml-small.bin",
+    installed: false,
+    size_bytes: 0,
+    expected_sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    experimental: false,
+    note_mn: "Олон хэлт Whisper Small · ~488 MB · монгол яриаг найдвартай танина",
+    path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\ggml-small.bin",
+  },
+  {
+    id: "whisper-tiny-mn",
+    name_mn: "Whisper Tiny · Хурдан",
+    filename: "ggml-tiny.bin",
+    installed: false,
+    size_bytes: 0,
+    expected_sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    experimental: false,
+    note_mn: "Хөнгөн хурдан хувилбар · ~78 MB · нарийвчлал бага зэрэг буурна",
+    path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\ggml-tiny.bin",
+  },
+  {
+    id: "rainy-mn-custom",
+    name_mn: "Rainy MN (Тусгай монгол загвар)",
+    filename: "rainy-mn.bin",
+    installed: false,
+    size_bytes: 0,
+    expected_sha256: "",
+    download_url: "",
+    experimental: true,
+    note_mn: "Сонголтоор: models хавтас руу rainy-mn.bin хуулах эсвэл тусгай URL-аас татах",
+    path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\rainy-mn.bin",
+  },
+];
+
+function previewEngineStatus(): SpeechEngineStatus {
+  const order = ["rainy-mn-custom", "whisper-small-mn", "whisper-tiny-mn"];
+  const active = order.map((id) => previewModels.find((m) => m.id === id && m.installed)).find(Boolean);
+  return {
+    ready: false,
+    binary_path: null,
+    binary_kind: "missing",
+    model_ready: Boolean(active),
+    active_model_id: active?.id ?? "whisper-small-mn",
+    active_model_path: active?.path ?? null,
+    hint_mn: active
+      ? "Whisper хөдөлгүүр (rainydive-speech) олдсонгүй"
+      : "Whisper хөдөлгүүр (rainydive-speech) олдсонгүй · Монгол загвар татагдаагүй байна",
+  };
+}
+
 export const bridge = {
   async getAppState(): Promise<AppStateSnapshot> {
     if (isTauriRuntime()) return tauriInvoke("get_app_state");
@@ -845,32 +902,28 @@ export const bridge = {
 
   async getModels(): Promise<ModelInfo[]> {
     if (isTauriRuntime()) return tauriInvoke("get_models");
-    return [
-      {
-        id: "whisper_mn",
-        name_mn: "Whisper MN (Үндсэн офлайн)",
-        filename: "rainy-mn.bin",
-        installed: true,
-        size_bytes: 148_200_000,
-        expected_sha256: "",
-        download_url: "https://github.com/ssboroo/Rainydive/releases/latest/download/rainy-mn.bin",
-        experimental: false,
-        note_mn: "Офлайн монгол яриаг тогтвортой танина · Шууд горим дэмжинэ",
-        path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\rainy-mn.bin",
-      },
-      {
-        id: "moonshine_mn",
-        name_mn: "Moonshine MN (Туршилтын)",
-        filename: "moonshine-mn.onnx",
-        installed: false,
-        size_bytes: 0,
-        expected_sha256: "",
-        download_url: "https://github.com/ssboroo/Rainydive/releases/latest/download/moonshine-mn.onnx",
-        experimental: true,
-        note_mn: "Туршилтын хөнгөн загвар — шууд урсгал түр унтарна",
-        path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\moonshine-mn.onnx",
-      },
-    ];
+    return previewModels.map((m) => ({ ...m }));
+  },
+
+  async getSpeechEngineStatus(): Promise<SpeechEngineStatus> {
+    if (isTauriRuntime()) return tauriInvoke("get_speech_engine_status");
+    return previewEngineStatus();
+  },
+
+  async testSpeechEngine(): Promise<SpeechEngineTest> {
+    if (isTauriRuntime()) return tauriInvoke("test_speech_engine");
+    await new Promise((r) => setTimeout(r, 250));
+    const status = previewEngineStatus();
+    return {
+      status,
+      probe_ok: status.binary_path !== null,
+      message_mn:
+        status.binary_path === null
+          ? status.hint_mn
+          : status.model_ready
+            ? status.hint_mn
+            : "Whisper хөдөлгүүр ажиллаж байна · Монгол загвар татагдаагүй байна",
+    };
   },
 
   async downloadModel(modelId: string, onSimProgress?: (p: DownloadProgress) => void): Promise<ModelInfo> {
@@ -879,9 +932,10 @@ export const bridge = {
       onSimProgress?.({ model_id: modelId, downloaded_bytes: pct * 1024 * 600, total_bytes: 60_000_000, percent: pct });
       await new Promise((r) => setTimeout(r, 120));
     }
-    const list = await bridge.getModels();
-    const found = list.find((m) => m.id === modelId) ?? list[0];
-    return { ...found, installed: true, size_bytes: 62_400_000 };
+    const found = previewModels.find((m) => m.id === modelId) ?? previewModels[0];
+    found.installed = true;
+    found.size_bytes = found.id === "whisper-tiny-mn" ? 77_691_713 : 487_601_967;
+    return { ...found };
   },
 
   async getAutostart(): Promise<boolean> {
