@@ -36,6 +36,9 @@ jobs:
           done
           curl -fsSL --retry 3 "$base/SHA256SUMS.txt" -o hashes
           sha256sum -c --ignore-missing hashes
+          pip install soundfile sentencepiece
+          cp setup/local.py setup/speaker.py .
+          python setup/verify.py
       - uses: actions/upload-artifact@v4
         with:
           name: engines

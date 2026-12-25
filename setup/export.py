@@ -1,13 +1,22 @@
-from torch.onnx import register_custom_op_symbolic,symbolic_helper
-@symbolic_helper.parse_args("v","i")
-def concat(g,items,dim):
-    return g.op("Concat",*symbolic_helper._unpack_list(items),axis_i=dim)
-register_custom_op_symbolic("aten::cat",concat,17)
 import torch
 from transformers import MoonshineForConditionalGeneration
 from onnxruntime.quantization import quantize_dynamic, QuantType
 import onnxruntime as ort
 import numpy as np
+import transformers.models.moonshine.modeling_moonshine as mm
+# Keep RoPE interleaving as rank-four Gather ops for ONNX.
+def rotary(q,k,cos,sin,position_ids=None,unsqueeze_dim=1):
+    n=int(cos.shape[-1])
+    index=torch.arange(n)//2
+    a=cos.unsqueeze(unsqueeze_dim).index_select(-1,index)
+    b=sin.unsqueeze(unsqueeze_dim).index_select(-1,index)
+    flip=torch.tensor([i^1 for i in range(n)])
+    sign=torch.tensor([-1.,1.]*(n//2))
+    def apply(x):
+        y=x[...,:n]
+        return torch.cat((y*a+y.index_select(-1,flip)*sign*b,x[...,n:]),-1)
+    return apply(q),apply(k)
+mm.apply_rotary_pos_emb=rotary
 
 m=MoonshineForConditionalGeneration.from_pretrained('moon',attn_implementation='eager').eval()
 m.config.use_cache=False
