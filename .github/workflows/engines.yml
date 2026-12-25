@@ -1,0 +1,44 @@
+name: Local model conversion
+on:
+  workflow_dispatch:
+  push:
+    paths: ['setup/export.py', '.github/workflows/engines.yml']
+permissions:
+  contents: read
+jobs:
+  engines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Convert Moonshine MN and fetch the two Mongolian ONNX models
+        run: |
+          set -eu
+          mkdir moon
+          for file in config.json generation_config.json model.safetensors mn_bpe.model README.md; do
+            curl -fsSL --retry 3 "https://huggingface.co/orgilj/moonshine-mn/resolve/4faddc4f00965a6f2d39209e89db5394ccd3fa10/$file" -o moon/$file
+          done
+          python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.51.3 onnx==1.17.0 onnxruntime==1.22.1 numpy==1.26.4
+          python setup/export.py
+          rm moon/model.safetensors
+          echo 'orgilj/moonshine-mn 4faddc4 modified to ONNX int8 for Rainydive' >moon/NOTICE.txt
+          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o moon/LICENSE.txt
+          base=https://github.com/almas/mn-whisper-small/releases/download/v1.0
+          for size in base small; do
+            file=mn-whisper-$size-browser-q4q8.tar.gz
+            curl -fsSL --retry 3 "$base/$file" -o "$file"
+            tar xzf "$file"
+            test -s mn-whisper-$size/onnx/encoder_model_q4.onnx
+          done
+          curl -fsSL --retry 3 "$base/SHA256SUMS.txt" -o hashes
+          sha256sum -c --ignore-missing hashes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engines
+          path: |
+            moon/
+            mn-whisper-small/
+            mn-whisper-base/
