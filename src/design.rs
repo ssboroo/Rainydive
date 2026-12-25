@@ -7,7 +7,7 @@ const AQUA: Color32 = Color32::from_rgb(0,184,255);
 
 #[derive(Default)]
 pub struct Design {
-    pub bold: bool, pub compact: bool,
+    pub escape:Option<Instant>, pub silent:bool, pub muted:bool, pub bold: bool, pub compact: bool,
     pub page: usize,
     pub levels: [f32; 15],
     pub history: Vec<String>,
@@ -144,11 +144,11 @@ impl Dive {
         if apply{
             match draft.validate(){
                 Ok(())=>{
-                    self.online=draft.clone();
+                    self.online=draft.clone();self.design.muted=false;
                     self.design.status="Сонголтыг идэвхжүүллээ".into();
                     self.design.check=None;
                     if self.mic.is_some(){self.mic=None;self.enrolling=false;self.reset_prompt();}
-                    if self.online.audio!=0 {self.design.page=0;self.mic_status="F8 · Микрофон асаах".into();}
+                    if self.online.audio!=0 {self.design.page=0;self.mic_status="F8 · Микрофон асаах".into();self.compact(ctx,true);}
                 }
                 Err(e)=>self.design.status=e.to_string()
             }
@@ -172,107 +172,121 @@ impl Dive {
         ui.separator();
         ui.add_space(5.);
     }
-    fn minimal(&mut self,ui:&mut Ui,ctx:&Context,ink:Color32,muted:Color32){
-        let r=ui.available_rect_before_wrap();
-        let c=r.center();
-        let at=|y:f32|pos2(c.x,r.top()+r.height()*y);
-        if self.design.compact {
-            let block=Rect::from_center_size(c,vec2(306.,64.));
-            let shell=block.expand(8.);
-            ui.painter().rect_filled(shell,40,Color32::from_rgb(18,19,26));
-            ui.painter().rect_stroke(shell,40,Stroke::new(1.,Color32::from_gray(72)),StrokeKind::Inside);
-            let start=block.left();
-            let drag=ui.interact(Rect::from_min_size(block.min,vec2(244.,64.)),ui.id().with("float"),Sense::click_and_drag());
-            if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
-            if drag.double_clicked(){self.compact(ctx,false);}
-            drag.on_hover_text("Давхар дарж дэлгэнэ");
-            for (dx,h) in [(-10.,5.),(0.,14.),(10.,5.)] {
-                let mid=pos2(start+21.+dx,c.y);
-                let d=vec2(-h*0.25,h);
-                ui.painter().line_segment([mid-d,mid+d],Stroke::new(5.,Color32::WHITE));
-            }
-            let name=if self.mic.is_none() {"Унт."}else if self.paused {"Түр"}else{"Рэйни"};
-            ui.painter().text(pos2(start+92.,c.y),Align2::CENTER_CENTER,name,FontId::proportional(20.),Color32::WHITE);
-            self.bars(ui,pos2(start+190.,c.y),92.,42.,true);
-            let b=pos2(start+274.,c.y);
-            let hit=ui.interact(Rect::from_center_size(b,vec2(54.,54.)),ui.id().with("pause"),Sense::click());
-            ui.painter().circle_filled(b,26.,if hit.hovered(){BLUE}else{Color32::from_rgb(42,61,98)});
-            Self::symbol(ui,b,if self.mic.is_none(){2}else if self.paused {3}else{0},Color32::WHITE);
-            if hit.clicked(){if self.mic.is_none(){self.toggle_mic(ctx)}else{self.pause_voice()}}
-            return;
-        }
-        let accent=if ui.visuals().dark_mode {AQUA}else{BLUE};
-        let capsule=Rect::from_center_size(at(0.30),vec2(r.width().min(510.)*0.83, (r.height()*0.27).min(128.)));
-        ui.painter().rect_filled(capsule,64,Color32::from_rgb(18,19,26));
-        let dot=capsule.left_center()+vec2(38.,0.);
-        ui.painter().circle_filled(dot,6.,if self.paused||self.mic.is_none(){Color32::GRAY}else{Color32::from_rgb(84,234,181)});
-        self.bars(ui,capsule.center(),capsule.width()*0.58,capsule.height()*0.68,false);
-        Self::symbol(ui,capsule.right_center()-vec2(38.,0.),2,Color32::WHITE);
-        ui.painter().text(at(0.075),Align2::CENTER_CENTER,"RAINYDIVE   /   MN",FontId::proportional(14.),muted);
-        let title:&str=if self.mic.is_none() && self.design.error {"Оролтоо шалгана уу"}else if self.worker.is_some() {"Ажиллаж байна"}else if self.paused {"Түр зогссон"}else if self.mic.is_none() {"Микрофон унтарсан"}else if self.wake_only && self.awake_until.is_none() && self.mic_status=="Сонсож байна" {"«Рэйни» гэж дуудаарай"}else {&self.mic_status};
-        let count=title.chars().count().max(1) as f32;
-        let font=(r.width()/(count*0.63)).clamp(17.,(r.height().min(600.)*0.116).max(17.));
-        let pos=at(0.57);
-        let family=FontFamily::Name("Bold".into());
-        let family=if self.design.bold{family}else{FontFamily::Proportional};
-        ui.painter().text(pos,Align2::CENTER_CENTER,title,FontId::new(font,family),ink);
-        let phrase:&str=if self.mic.is_none() && self.design.error {&self.mic_status}else if self.transcript.is_empty(){if self.mic.is_none() {"Микрофон дээр дарна уу"}else{"«Тооны машинаа нээ» гэж хэлээрэй"}}else{self.transcript.as_str()};
-        let box_rect=Rect::from_center_size(at(0.705),vec2(r.width()*0.91,48.));
-        ui.painter().rect_filled(box_rect,16,if ui.visuals().dark_mode{Color32::from_rgb(27,43,72)}else{Color32::WHITE});
-        ui.painter().rect_stroke(box_rect,16,Stroke::new(1.,Color32::from_rgba_unmultiplied(139,167,211,80)),StrokeKind::Inside);
-        if self.mic.is_none() && self.design.error {
-            ui.interact(box_rect,ui.id().with("error-details"),Sense::hover()).on_hover_text(phrase);
-        }
-        let shown=shorten(phrase,(r.width()/15.) as usize);
-        let line=ui.painter().text(at(0.705),Align2::CENTER_CENTER,shown,FontId::proportional((r.width()*0.04).min(29.)),if self.transcript.is_empty(){muted}else{ink});
-        if self.mic.is_some() && !self.paused {
-            let caret=line.right_center()+vec2(7.,0.);
-            ui.painter().line_segment([caret-vec2(0.,13.),caret+vec2(0.,13.)],Stroke::new(2.,accent));
-        }
-        let mid=at(0.895);
-        let offset=(r.width()*0.19).min(146.);
-        for (i,x) in [-offset,0.,offset].into_iter().enumerate(){
-            let p=mid+vec2(x,0.);
-            let hit=ui.interact(Rect::from_center_size(p,Vec2::splat(if i==1{76.}else{54.})),ui.id().with(("control",i)),Sense::click());
-            if i==1 {
-                ui.painter().circle_filled(p,if hit.hovered(){43.}else{40.},BLUE);
-                Self::symbol(ui,p,2,Color32::WHITE);
-                if self.mic.is_none(){ui.painter().line_segment([p-vec2(15.,15.),p+vec2(15.,15.)],Stroke::new(2.5,Color32::WHITE));}
-            }else{
-                ui.painter().circle_filled(p,27.,if hit.hovered(){accent.gamma_multiply(0.14)}else if ui.visuals().dark_mode{NIGHT}else{Color32::WHITE});
-                Self::symbol(ui,p,if i==2{1}else if self.paused{3}else{0},ink);
-            }
-            if hit.on_hover_text(["Түр зогсоох / Үргэлжлүүлэх","Микрофон · F8","Тохиргоо"][i]).clicked(){
-                match i {
-                    0 if self.mic.is_some()=>self.pause_voice(),
-                    1=>self.toggle_mic(ctx),
-                    2=>self.design.page=1,
-                    _=>{}
-                }
-            }
-        }
-        if !self.message.is_empty() && self.worker.is_none(){
-            let label=shorten(&self.message, (r.width()/8.) as usize);
-            let status=ui.painter().text(at(0.776),Align2::CENTER_CENTER,label,FontId::proportional(13.),muted);
-            if ui.interact(status.expand(3.),ui.id().with("results"),Sense::click()).on_hover_text("Үр дүнг дэлгэх").clicked(){self.design.page=3;}
+    fn chime(&self){
+        #[cfg(windows)]
+        if !self.design.silent {
+            #[link(name="user32")]
+            extern "system" {fn MessageBeep(kind:u32)->i32;}
+            unsafe { MessageBeep(0x40); }
         }
     }
 
-    fn bars(&self,ui:&Ui,center:Pos2,width:f32,height:f32,small:bool){
-        let half:i32=if small{5}else{12};
-        let pitch=width/(2*half+1) as f32;
-        let live=self.mic.is_some()&&!self.paused;
-        for n in -half..=half {
-            let k=n.unsigned_abs() as usize;
-            let t=k as f32/(half+1) as f32;
-            let value=if live{self.design.levels[k]}else{0.};
-            let scale=if self.worker.is_some(){0.55}else{0.11+0.89*value.sqrt()};
-            let len=(height*(1.-t).powf(1.3)*scale).max(pitch*0.51);
-            let x=center+vec2(pitch*n as f32,0.);
-            let color=if !live {Color32::from_rgb(151,174,201)} else if small || ui.visuals().dark_mode {Color32::from_rgb(0,238,255)}else{Color32::from_rgb((t*t*170.) as u8,(75.+t*176.) as u8,255)};
-            if small && live {ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch,len+5.)),6,color.gamma_multiply(0.13));}
-            ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch*0.63,len)),7,color);
+    fn sky_bar(&mut self,ui:&mut Ui,ctx:&Context,c:Pos2){
+        let p=ui.painter().clone();
+        let shell=Rect::from_center_size(c,vec2(316.,76.));
+        let drag=ui.interact(shell,ui.id().with("move-bar"),Sense::click_and_drag());
+        if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
+        if drag.double_clicked(){self.compact(ctx,!self.design.compact);}
+        drag.on_hover_text("Чирж зөөнө · F9 дэлгэх");
+        for n in (1..=5).rev(){
+            p.rect_filled(shell.translate(vec2(0.,1.)).expand(n as f32),43,Color32::from_black_alpha(5));
         }
+        p.rect_filled(shell,38,Color32::WHITE);
+        let black=Color32::from_gray(24);
+        let active=self.mic.is_some() || self.design.muted;
+        for i in 0..2{
+            let m=c+vec2(-120.+i as f32*68.,0.);
+            let hit=ui.interact(Rect::from_center_size(m,Vec2::splat(58.)),ui.id().with(("round",i)),Sense::click());
+            p.circle_filled(m,29.,Color32::from_gray(if hit.hovered(){229}else{245}));
+            let stroke=Stroke::new(1.9,black);
+            if i==0{
+                p.rect_stroke(Rect::from_center_size(m-vec2(0.,3.),vec2(9.,16.)),5,stroke,StrokeKind::Middle);
+                p.add(Shape::line((0..=24).map(|j|{let a=j as f32*std::f32::consts::PI/24.;m+vec2(8.5*a.cos(),8.5*a.sin()-1.)}).collect(),stroke));
+                p.line_segment([m+vec2(0.,7.),m+vec2(0.,11.)],stroke);
+                p.line_segment([m+vec2(-4.,11.),m+vec2(4.,11.)],stroke);
+            }else{
+                p.rect_filled(Rect::from_center_size(m-vec2(7.,0.),vec2(6.,9.)),1,black);
+                p.add(Shape::convex_polygon(vec![m+vec2(-6.,-4.),m+vec2(1.,-10.),m+vec2(1.,10.),m+vec2(-6.,4.)],black,Stroke::NONE));
+                for radius in [6_f32,10.]{
+                    p.add(Shape::line((-8..=8).map(|k|{let a=k as f32*0.079;m+vec2(radius*a.cos(),radius*a.sin())}).collect(),stroke));
+                }
+            }
+            if (i==0 && self.mic.is_none()) || (i==1 && self.design.silent){
+                p.line_segment([m-vec2(11.,11.),m+vec2(11.,11.)],Stroke::new(4.,Color32::WHITE));
+                p.line_segment([m-vec2(11.,11.),m+vec2(11.,11.)],stroke);
+            }
+            if hit.on_hover_text(if i==0{"Микрофон · F8"}else{"Мэдэгдлийн дуу"}).clicked(){
+                if i==0{
+                    let was_on=self.mic.is_some();
+                    self.toggle_mic(ctx);
+                    self.design.muted=was_on;
+                }else{self.design.silent=!self.design.silent;self.chime();}
+            }
+        }
+        let b=c+vec2(66.,0.);
+        let rect=Rect::from_center_size(b,vec2(166.,58.));
+        let btn=ui.interact(rect,ui.id().with("session"),Sense::click());
+        p.rect_filled(rect,29,if btn.hovered(){Color32::from_rgb(0,139,224)}else{Color32::from_rgb(0,161,244)});
+        for k in -5i32..=5{
+            let j=k.unsigned_abs() as usize;
+            let scale=if self.mic.is_some(){self.design.levels[j].sqrt()}else{0.};
+            let h=[8.,12.,6.,9.,5.,2.][j]+scale*9.;
+            let x=b+vec2(-49.+k as f32*4.,0.);
+            p.line_segment([x-vec2(0.,h),x+vec2(0.,h)],Stroke::new(2.3,Color32::WHITE));
+        }
+        p.text(b+vec2(23.,0.),Align2::CENTER_CENTER,if active{"Дуусгах"}else{"Эхлэх"},FontId::proportional(20.),Color32::WHITE);
+        if btn.clicked(){
+            if active{
+                if self.mic.is_some(){self.toggle_mic(ctx);}
+                self.design.muted=false;
+                self.reset_prompt();
+                self.compact(ctx,false);
+                self.chime();
+            }else{
+                self.toggle_mic(ctx);
+                if self.mic.is_some(){self.compact(ctx,true);}
+            }
+        }
+    }
+
+    fn minimal(&mut self,ui:&mut Ui,ctx:&Context,ink:Color32,muted:Color32){
+        let r=ui.available_rect_before_wrap();
+        let c=r.center();
+        if self.design.compact {self.sky_bar(ui,ctx,c);return}
+        let at=|f:f32|pos2(c.x,r.top()+f*r.height());
+        let status=if self.design.error{"Алдаа гарлаа"}else if self.worker.is_some(){"Ажиллаж байна…"}else if self.mic.is_some(){self.mic_status.as_str()}else if self.design.muted{"Микрофон хаалттай"}else{"Юу хийлгэх вэ?"};
+        ui.painter().text(at(0.115),Align2::CENTER_CENTER,shorten(status,30),FontId::proportional(25.),ink);
+        self.sky_bar(ui,ctx,at(0.32));
+        let phrase=if self.design.error && self.mic.is_none(){&self.mic_status}else if !self.message.is_empty(){&self.message}else{&self.transcript};
+        let info=Rect::from_center_size(at(0.57),vec2(r.width()-32.,r.height()*0.20));
+        ui.scope_builder(UiBuilder::new().max_rect(info),|ui|{
+            ScrollArea::vertical().max_height(info.height()).show(ui,|ui|{
+                ui.vertical_centered(|ui|{
+                    if phrase.is_empty(){ui.label(RichText::new("Ярьж эсвэл бичиж команд өгнө үү").color(muted));}
+                    else{ui.label(RichText::new(phrase.as_str()).size(16.).color(ink));}
+                });
+            });
+        });
+        let field=Rect::from_center_size(at(0.79),vec2(r.width()-32.,60.));
+        ui.painter().rect_filled(field,30,if ui.visuals().dark_mode{NIGHT}else{Color32::WHITE});
+        ui.painter().rect_stroke(field,30,Stroke::new(1.,Color32::from_gray(205)),StrokeKind::Inside);
+        let edit=ui.put(Rect::from_min_max(field.min+vec2(20.,18.),field.max-vec2(65.,12.)),TextEdit::singleline(&mut self.input).frame(false).font(FontId::proportional(17.)).hint_text("Командаа бичнэ үү").char_limit(600));
+        if self.focus {edit.request_focus();self.focus=false;}
+        let center=field.right_center()-vec2(31.,0.);
+        let send=ui.interact(Rect::from_center_size(center,Vec2::splat(42.)),ui.id().with("send"),Sense::click());
+        ui.painter().circle_filled(center,21.,if self.input.trim().is_empty(){Color32::from_gray(180)}else{Color32::BLACK});
+        ui.painter().arrow(center+vec2(0.,9.),vec2(0.,-18.),Stroke::new(2.,Color32::WHITE));
+        if self.worker.is_none() && (send.clicked() || (edit.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter)))){
+            let text=self.input.trim().to_owned();
+            if !text.is_empty(){
+                self.previous=if dictation::payload(&text).is_none(){text.clone()}else{String::new()};
+                self.input.clear();
+                let dir=self.folder.clone().unwrap_or_else(directory);
+                self.run(ctx,move||prepare(text,dir));
+            }
+        }
+        let settings=Rect::from_center_size(at(0.93),vec2(210.,30.));
+        if ui.put(settings,Button::new("Тохиргоо ба командууд").frame(false)).clicked(){self.design.page=1;}
     }
 
     fn wave(&self, ui:&mut Ui, small:bool) {

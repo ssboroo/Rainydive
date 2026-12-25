@@ -155,6 +155,7 @@ impl Dive {
     }
 
     fn toggle_mic(&mut self, ctx: &Context) {
+        self.design.muted=false;
         self.reset_prompt();
         self.paused = false;
         self.level = 0.;
@@ -413,6 +414,12 @@ impl eframe::App for Dive {
         }
         let idle = self.worker.is_none();
         if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.design.escape.is_some_and(|t| t.elapsed()<Duration::from_millis(650)){
+                if self.mic.is_some(){ self.toggle_mic(ctx); }
+                self.design.muted=false;
+                self.compact(ctx,false);
+                self.design.escape=None;
+            }else{ self.design.escape=Some(Instant::now()); }
             self.pending = None;
             self.awake_until = None;
             self.reset_prompt();
@@ -440,7 +447,7 @@ impl eframe::App for Dive {
         }
         if self.design.started.is_none() {
             self.design.started=Some(Instant::now());
-            if std::env::args_os().any(|arg| arg=="--compact") {self.compact(ctx,true);}
+            if !self.mic_test && !std::env::args_os().any(|arg| arg=="--no-mic" || arg=="--expanded") {self.compact(ctx,true);}
         }
         self.render(ctx);
     }
@@ -492,7 +499,7 @@ fn main() -> eframe::Result<()> {
         app.mic_test = app.input_only || std::env::args_os().any(|arg| arg == "--mic-test");
         app.direct = !app.mic_test && !std::env::args_os().any(|arg|arg=="--review" || arg=="--voice");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
-        if !std::env::args_os().any(|arg|arg=="--no-mic") {
+        if app.mic_test && !std::env::args_os().any(|arg|arg=="--no-mic") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
