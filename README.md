@@ -1,6 +1,6 @@
-# RAINYDIVE v2.2.1
+# RAINYDIVE v2.3.0
 
-[![Version](https://img.shields.io/badge/version-2.2.1-0f172a?style=flat-square)](https://github.com/ssboroo/Rainydive)
+[![Version](https://img.shields.io/badge/version-2.3.0-0f172a?style=flat-square)](https://github.com/ssboroo/Rainydive)
 [![License](https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square)](./LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0ea5e9?style=flat-square)](#windows-суулгагч-exe--msi-бүтээх-ба-release-гаргах)
 [![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019-16a34a?style=flat-square)](#архитектур-ба-хөгжүүлэлт)
@@ -11,12 +11,13 @@
 
 ---
 
-## Гол боломжууд (`v2.2.1`)
+## Гол боломжууд (`v2.3.0`)
 
 | Чиглэл | Тайлбар |
 | :--- | :--- |
 | **Офлайн монгол яриа таних (STT)** | Суулгагчид бэлэн багтсан монгол хэл дээр тусгайлан сургасан Whisper загвар (**`Blgn94/whisper-small-mn-v3`**, GGML Q5_0, ~167 MB). Windows UTF-8 `-otxt` гаралт, WASAPI **400 мс pre-roll** буфер, 48 kHz → 16 kHz anti-aliased хөрвүүлэлт, DC-offset арилгах ба дууны түвшин автоматаар тэгшитгэх (`normalize_speech_pcm`) системтэй. |
 | **RAINY Хоолой (Офлайн монгол TTS)** | **100% офлайн ONNX монгол дуут хөдөлгүүр** — нийт **6 монгол хоолой** (3 эмэгтэй, 3 эрэгтэй). Шуурхай хоолой (`RAINY Хоолой 1`, ~135 мс) суулгагчтай хамт бэлэн орсон бөгөөд Тохиргооноос үлдсэн бүх 6 хоолойг 1 товшилтоор татаж сонгоно. Нөөцөөр Edge Neural болон Windows SAPI5 дэмжинэ. |
+| **100+ Программ ба Бүх Үйлдлийн Удирдлага** | 10 ангиллын **100 үндсэн программ** (Оффис, Хөтөч, Харилцаа, Дизайн, Видео/Аудио, 3D/CAD, Хөгжүүлэлт, Систем, Аюулгүй байдал, AI) + Start Menu сканнераар дурын суулгасан программыг 5 шатлалаар нээх/шилжих/хаах, бүх нийтийн 34 товчны хослол (`Ctrl+C/V/S/Z/T/W`, медиа, хурал, IDE, дэлгэц авах, гүйлгэх), өдөр тутмын команд (**YouTube/дуу тавих**, **шууд цаг агаар**, **имэйл бэлдэх**, **цаг/огноо**, вэб сайтууд) болон **«100+ Программ»** UI лавлах. |
 | **Тархигүйгээр офлайн компьютер удирдлага** | Ямар ч API түлхүүр эсвэл интернетгүйгээр шууд ажиллана (<10 мс): Тооны машин нээгээд бодох (тоо болон ярианы монгол тоо, жнь: *«хорин тав дээр далан тавыг нэм»*), Тэмдэглэл нээгээд бичих/хадгалах, Google/YouTube хайлт, апп нээх, дуу чангалах/багасгах, цонх зүүн/баруун наах, **олон алхамт командууд** (`... нээгээд ...`, `... тэгээд ...`), Файл шүүлтүүр ба Excel нэгтгэл, **«Миний хоолой»** (Windows DPAPI шифрлэлттэй). |
 | **RAINY Ярилцах горим (Dual-Brain Voice Chat)** | Үндсэн картын **«Ярилцах»** горимоор чөлөөт монгол харилцан яриа хийнэ. **Cloud AI API** (OpenAI, Groq, Gemini, Custom — түлхүүрийг Windows DPAPI-аар шифрлэж хадгална) болон **Офлайн Ollama** (`http://127.0.0.1:11434`, суусан загваруудыг автоматаар илрүүлнэ) хоёуланг нь дэмжинэ. Чиглүүлэлтийн горимууд: `Auto`, `CloudOnly`, `OllamaOnly`. |
 | **Telegram Бот алсын удирдлага** | Тохиргоонд `@BotFather` токеноо DPAPI нууцлалтай хадгалаад идэвхжүүлэхэд гар утаснаасаа `/start` илгээж автоматаар эзэмшигчээр холбогдоно. Текст мессежээрээ компьютер дээрээ шууд команд гүйцэтгэж, хариу авна. |
@@ -84,11 +85,11 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 
 ### GitHub Actions-аар автомат бүтээх (`.github/workflows/v2-release.yml`)
 
-- **Workflow Dispatch:** GitHub → **Actions** → **Rainydive v2 Windows Release** → **Run workflow** (`release_tag`, жнь: `v2.2.1`) сонгоход:
+- **Workflow Dispatch:** GitHub → **Actions** → **Rainydive v2 Windows Release** → **Run workflow** (`release_tag`, жнь: `v2.3.0`) сонгоход:
   1. `whisper.cpp b5907` Windows sidecar + `onnxruntime.dll` + `RAINY Хоолой` загваруудыг татаж шалгана.
   2. `Blgn94/whisper-small-mn-v3` загварыг `scripts/build-mongolian-whisper-ggml.py`-ээр GGML Q5_0 болгон хөрвүүлж багцална.
   3. Windows `.exe` (NSIS), `.msi` (WiX) суулгагчид болон `SHA256SUMS.txt` файлыг бүтээж artifact болгон хадгална.
-- **Tag Release:** `git tag v2.2.1 && git push origin v2.2.1` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
+- **Tag Release:** `git tag v2.3.0 && git push origin v2.3.0` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
 
 ---
 
@@ -98,3 +99,4 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 - **Брэнд:** RAINY STUDIO
 - **Имэйл:** business@rainy.studio
 - **Утас:** 90220101
+

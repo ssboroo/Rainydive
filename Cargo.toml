@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.2.1"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -37,3 +37,4 @@ windows-sys = { version = "0.59", features = [
 ] }
 rainydive-core = { path = "crates/rainydive-core" }
 rainydive-windows = { path = "crates/rainydive-windows" }
+

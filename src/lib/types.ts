@@ -18,7 +18,7 @@ export type CloudLlmProvider = "gemini" | "open_ai" | "claude";
 export type FileCategory = "all" | "excel" | "pdf" | "word" | "image";
 
 export type WindowMode = "pill" | "card" | "settings";
-export type ExpandedTab = "settings" | "personal" | "tools" | "agent";
+export type ExpandedTab = "settings" | "personal" | "tools" | "apps" | "agent";
 export type NavTab = "hub" | "agent" | "tools" | "personal" | "settings";
 
 export interface PendingApproval {
@@ -349,3 +349,16 @@ export interface GoalTaskState {
   pending_approval: GoalPendingApproval | null;
   next_step: number;
 }
+
+
+export interface CatalogAppDto {
+  num: number;
+  id: string;
+  category_id: string;
+  category_mn: string;
+  name: string;
+  purpose_mn: string;
+  has_web_fallback: boolean;
+  macos_only_note: boolean;
+}
+

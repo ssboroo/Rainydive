@@ -29,6 +29,7 @@ import type {
   VoiceState,
   TranscriptEvent,  AiBrainMode,
   AiBrainStatus,
+  CatalogAppDto,
   ChatMessage,
   ChatReply,
   CloudAiPreset,
@@ -1240,6 +1241,21 @@ export const bridge = {
     };
   },
 
+  async getAppsCatalog(): Promise<CatalogAppDto[]> {
+    if (isTauriRuntime()) return tauriInvoke("get_apps_catalog");
+    return [
+      { num: 1, id: "microsoft-word", category_id: "office", category_mn: "Оффис, бичиг баримт", name: "Microsoft Word", purpose_mn: "Бичиг баримт", has_web_fallback: true, macos_only_note: false },
+      { num: 11, id: "google-chrome", category_id: "browser", category_mn: "Интернэт хөтөч", name: "Google Chrome", purpose_mn: "Интернэт", has_web_fallback: true, macos_only_note: false },
+      { num: 20, id: "telegram", category_id: "communication", category_mn: "Харилцаа холбоо", name: "Telegram", purpose_mn: "Чат", has_web_fallback: true, macos_only_note: false },
+      { num: 96, id: "chatgpt", category_id: "ai", category_mn: "Хиймэл оюун ухаан", name: "ChatGPT", purpose_mn: "AI туслах", has_web_fallback: true, macos_only_note: false },
+    ];
+  },
+
+  async openCatalogApp(appId: string): Promise<string> {
+    if (isTauriRuntime()) return tauriInvoke("open_catalog_app", { appId });
+    return appId + " нээгдлээ (preview).";
+  },
+
   async downloadRainyVoices(): Promise<RainyVoiceStatus> {
     if (isTauriRuntime()) return tauriInvoke("download_rainy_voices");
     return this.getRainyVoiceStatus();
@@ -1386,3 +1402,5 @@ export const bridge = {
   },
   ...simAgent,
 };
+
+

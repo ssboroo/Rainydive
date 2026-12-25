@@ -655,3 +655,581 @@ mod calculator_vk_tests {
         assert!(!wait_for_window_focus(&["calculator"], 100, &token));
     }
 }
+
+
+/// 5-stage Windows launcher for any of the 100 catalog apps:
+/// 1) Direct PATH / known exe -> 2) Registry App Paths -> 3) Common Program Files / LocalAppData ->
+/// 4) Dynamic Start Menu .lnk scanner -> 5) URI scheme or Web fallback URL.
+pub fn launch_catalog_app(
+    app: &rainydive_core::CatalogApp,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] {} нээх байсан.", app.name),
+        });
+    }
+    if app.macos_only_note {
+        if let Some(url) = app.web_url {
+            let _ = open_url(url, false, token);
+            return Ok(ControlOutcome {
+                action: "control".into(),
+                dry_run: false,
+                detail_mn: format!(
+                    "{} нь macOS программ тул вэб хуудсыг хөтчөөр нээлээ.",
+                    app.name
+                ),
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        // Stage 1: Direct PATH / known executable
+        for exe in app.exe_names {
+            if std::process::Command::new(exe).spawn().is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("{} амжилттай нээгдлээ.", app.name),
+                });
+            }
+        }
+        // Stage 2: Windows Registry App Paths (HKLM & HKCU)
+        for exe in app.exe_names {
+            if let Some(path) = lookup_registry_app_path(exe) {
+                if std::process::Command::new(&path).spawn().is_ok() {
+                    return Ok(ControlOutcome {
+                        action: "control".into(),
+                        dry_run: false,
+                        detail_mn: format!("{} амжилттай нээгдлээ.", app.name),
+                    });
+                }
+            }
+        }
+        // Stage 3: Common Windows install directories
+        if let Some(path) = find_exe_in_common_dirs(app.exe_names) {
+            if std::process::Command::new(&path).spawn().is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("{} амжилттай нээгдлээ.", app.name),
+                });
+            }
+        }
+        // Stage 4: Dynamic Start Menu .lnk scanner
+        if let Some(lnk) = find_start_menu_shortcut(app.name, app.aliases) {
+            if launch_shell_target(&lnk).is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("{} (Start Menu) амжилттай нээгдлээ.", app.name),
+                });
+            }
+        }
+        // Stage 5a: URI protocol scheme
+        if let Some(uri) = app.uri_scheme {
+            if launch_shell_target(uri).is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("{} нээгдлээ.", app.name),
+                });
+            }
+        }
+        // Stage 5b: Web fallback URL
+        if let Some(url) = app.web_url {
+            let _ = open_url(url, false, token);
+            return Ok(ControlOutcome {
+                action: "control".into(),
+                dry_run: false,
+                detail_mn: format!("{} компьютер дээр суугаагүй тул вэб хувилбарыг нээлээ.", app.name),
+            });
+        }
+        Err(ControlError::LaunchFailed(format!(
+            "{} компьютер дээр суусан эсэхийг шалгана уу.",
+            app.name
+        )))
+    }
+
+    #[cfg(not(windows))]
+    {
+        Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: false,
+            detail_mn: format!("{} нээгдлээ (Linux/macOS симуляц).", app.name),
+        })
+    }
+}
+
+/// Launch any installed Windows program beyond the 100-app catalog via Start Menu .lnk scanner + PATH.
+pub fn launch_dynamic_app(
+    query: &str,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] «{}» программ нээх байсан.", query),
+        });
+    }
+    #[cfg(windows)]
+    {
+        if let Some(lnk) = find_start_menu_shortcut(query, &[query]) {
+            if launch_shell_target(&lnk).is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("«{}» программ амжилттай нээгдлээ.", query),
+                });
+            }
+        }
+        let exe_candidate = if query.to_lowercase().ends_with(".exe") {
+            query.to_string()
+        } else {
+            format!("{}.exe", query)
+        };
+        if std::process::Command::new(&exe_candidate).spawn().is_ok() {
+            return Ok(ControlOutcome {
+                action: "control".into(),
+                dry_run: false,
+                detail_mn: format!("«{}» программ амжилттай нээгдлээ.", query),
+            });
+        }
+        if let Some(path) = lookup_registry_app_path(&exe_candidate) {
+            if std::process::Command::new(&path).spawn().is_ok() {
+                return Ok(ControlOutcome {
+                    action: "control".into(),
+                    dry_run: false,
+                    detail_mn: format!("«{}» программ амжилттай нээгдлээ.", query),
+                });
+            }
+        }
+        Err(ControlError::LaunchFailed(format!(
+            "«{}» программ Start Menu болон системээс олдсонгүй.",
+            query
+        )))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: false,
+            detail_mn: format!("«{}» программ нээгдлээ (Linux/macOS симуляц).", query),
+        })
+    }
+}
+
+/// Bring an existing running app window to the foreground.
+pub fn switch_to_app(
+    title_hints: &[&str],
+    label: &str,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] {} цонх руу шилжих байсан.", label),
+        });
+    }
+    if wait_for_window_focus(title_hints, 1200, token) {
+        Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: false,
+            detail_mn: format!("{} цонхыг урд гаргалаа.", label),
+        })
+    } else {
+        Err(ControlError::LaunchFailed(format!(
+            "{} нээлттэй цонх олдсонгүй.",
+            label
+        )))
+    }
+}
+
+/// Focus a running app window and close it gracefully with Alt+F4.
+pub fn close_app_window(
+    title_hints: &[&str],
+    label: &str,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] {} цонх хаах байсан.", label),
+        });
+    }
+    if !wait_for_window_focus(title_hints, 1200, token) {
+        return Err(ControlError::LaunchFailed(format!(
+            "{} нээлттэй цонх олдсонгүй.",
+            label
+        )));
+    }
+    #[cfg(windows)]
+    {
+        send_key_combo(&[0x12], 0x73)?; // Alt+F4
+    }
+    Ok(ControlOutcome {
+        action: "control".into(),
+        dry_run: false,
+        detail_mn: format!("{} цонхыг хаалаа.", label),
+    })
+}
+
+/// Execute any of RAINYDIVE's universal & app-aware keyboard shortcuts.
+pub fn execute_hotkey_action(
+    action: rainydive_core::HotkeyAction,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    #[cfg(windows)]
+    use rainydive_core::HotkeyAction;
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] {:?} товчны хослол гүйцэтгэх байсан.", action),
+        });
+    }
+    #[cfg(windows)]
+    {
+        const VK_CTRL: u16 = 0x11;
+        const VK_SHIFT: u16 = 0x10;
+        const VK_ALT: u16 = 0x12;
+        const VK_LWIN: u16 = 0x5B;
+        match action {
+            HotkeyAction::Copy => send_key_combo(&[VK_CTRL], b'C' as u16)?,
+            HotkeyAction::Paste => send_key_combo(&[VK_CTRL], b'V' as u16)?,
+            HotkeyAction::Cut => send_key_combo(&[VK_CTRL], b'X' as u16)?,
+            HotkeyAction::Undo => send_key_combo(&[VK_CTRL], b'Z' as u16)?,
+            HotkeyAction::Redo => send_key_combo(&[VK_CTRL], b'Y' as u16)?,
+            HotkeyAction::SelectAll => send_key_combo(&[VK_CTRL], b'A' as u16)?,
+            HotkeyAction::Save => send_key_combo(&[VK_CTRL], b'S' as u16)?,
+            HotkeyAction::NewFile => send_key_combo(&[VK_CTRL], b'N' as u16)?,
+            HotkeyAction::Print => send_key_combo(&[VK_CTRL], b'P' as u16)?,
+            HotkeyAction::Find => send_key_combo(&[VK_CTRL], b'F' as u16)?,
+            HotkeyAction::ZoomIn => send_key_combo(&[VK_CTRL], 0xBB)?,
+            HotkeyAction::ZoomOut => send_key_combo(&[VK_CTRL], 0xBD)?,
+            HotkeyAction::NewTab => send_key_combo(&[VK_CTRL], b'T' as u16)?,
+            HotkeyAction::CloseTab => send_key_combo(&[VK_CTRL], b'W' as u16)?,
+            HotkeyAction::ReopenTab => send_key_combo(&[VK_CTRL, VK_SHIFT], b'T' as u16)?,
+            HotkeyAction::NextTab => send_key_combo(&[VK_CTRL], 0x09)?,
+            HotkeyAction::PrevTab => send_key_combo(&[VK_CTRL, VK_SHIFT], 0x09)?,
+            HotkeyAction::Refresh => send_key_combo(&[], 0x74)?, // F5
+            HotkeyAction::Back => send_key_combo(&[VK_ALT], 0x25)?,
+            HotkeyAction::Forward => send_key_combo(&[VK_ALT], 0x27)?,
+            HotkeyAction::Bookmark => send_key_combo(&[VK_CTRL], b'D' as u16)?,
+            HotkeyAction::MediaPlayPause => send_key_combo(&[], 0xB3)?,
+            HotkeyAction::MediaNext => send_key_combo(&[], 0xB0)?,
+            HotkeyAction::MediaPrev => send_key_combo(&[], 0xB1)?,
+            HotkeyAction::Fullscreen => send_key_combo(&[], 0x7A)?, // F11
+            HotkeyAction::StartSlideshow => send_key_combo(&[], 0x74)?, // F5
+            HotkeyAction::ToggleMic => send_key_combo(&[VK_CTRL, VK_SHIFT], b'M' as u16)?,
+            HotkeyAction::ToggleCamera => send_key_combo(&[VK_CTRL, VK_SHIFT], b'O' as u16)?,
+            HotkeyAction::OpenTerminal => send_key_combo(&[VK_CTRL], 0xC0)?, // Ctrl+`
+            HotkeyAction::CommandPalette => send_key_combo(&[VK_CTRL, VK_SHIFT], b'P' as u16)?,
+            HotkeyAction::RunCode => send_key_combo(&[], 0x74)?, // F5
+            HotkeyAction::Screenshot => send_key_combo(&[VK_LWIN, VK_SHIFT], b'S' as u16)?,
+            HotkeyAction::ShowDesktop => send_key_combo(&[VK_LWIN], b'D' as u16)?,
+            HotkeyAction::SwitchWindow => send_key_combo(&[VK_ALT], 0x09)?,
+        }
+    }
+    Ok(ControlOutcome {
+        action: "control".into(),
+        dry_run: false,
+        detail_mn: "Товчны хослол амжилттай гүйцэтгэгдлээ.".to_string(),
+    })
+}
+
+/// Scroll the active window up or down using MOUSEEVENTF_WHEEL.
+pub fn scroll_mouse(
+    direction: rainydive_core::ScrollDirection,
+    clicks: i32,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    let _ = clicks;
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    let label = match direction {
+        rainydive_core::ScrollDirection::Up => "Дээш гүйлгэлээ.",
+        rainydive_core::ScrollDirection::Down => "Доош гүйлгэлээ.",
+    };
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "control".into(),
+            dry_run: true,
+            detail_mn: format!("[Туршилт] {}", label),
+        });
+    }
+    #[cfg(windows)]
+    {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL,
+        };
+        let delta: i32 = match direction {
+            rainydive_core::ScrollDirection::Up => clicks.clamp(1, 20) * 120,
+            rainydive_core::ScrollDirection::Down => -clicks.clamp(1, 20) * 120,
+        };
+        unsafe {
+            let mut input: INPUT = zeroed();
+            input.r#type = INPUT_MOUSE;
+            input.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
+            input.Anonymous.mi.mouseData = delta as u32;
+            SendInput(1, &input, size_of::<INPUT>() as i32);
+        }
+    }
+    Ok(ControlOutcome {
+        action: "control".into(),
+        dry_run: false,
+        detail_mn: label.to_string(),
+    })
+}
+
+#[cfg(windows)]
+fn send_key_combo(modifiers: &[u16], key_vk: u16) -> Result<(), ControlError> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP,
+    };
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(modifiers.len() * 2 + 2);
+    unsafe {
+        for &m in modifiers {
+            let mut down: INPUT = zeroed();
+            down.r#type = INPUT_KEYBOARD;
+            down.Anonymous.ki.wVk = m;
+            inputs.push(down);
+        }
+        let mut k_down: INPUT = zeroed();
+        k_down.r#type = INPUT_KEYBOARD;
+        k_down.Anonymous.ki.wVk = key_vk;
+        inputs.push(k_down);
+
+        let mut k_up: INPUT = zeroed();
+        k_up.r#type = INPUT_KEYBOARD;
+        k_up.Anonymous.ki.wVk = key_vk;
+        k_up.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+        inputs.push(k_up);
+
+        for &m in modifiers.iter().rev() {
+            let mut up: INPUT = zeroed();
+            up.r#type = INPUT_KEYBOARD;
+            up.Anonymous.ki.wVk = m;
+            up.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs.push(up);
+        }
+        let sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        if sent as usize != inputs.len() {
+            return Err(ControlError::InputFailed("SendInput combo incomplete".into()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn launch_shell_target(target: &str) -> Result<(), std::io::Error> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(windows)]
+fn lookup_registry_app_path(exe: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    for hive in [
+        format!("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{}", exe),
+        format!("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{}", exe),
+    ] {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", &hive, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(pos) = line.find("REG_SZ") {
+                        let raw = line[pos + 6..].trim().trim_matches('"');
+                        if !raw.is_empty() && std::path::Path::new(raw).is_file() {
+                            return Some(raw.to_string());
+                        }
+                    }
+                    if let Some(pos) = line.find("REG_EXPAND_SZ") {
+                        let raw = line[pos + 13..].trim().trim_matches('"');
+                        if !raw.is_empty() && std::path::Path::new(raw).is_file() {
+                            return Some(raw.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_exe_in_common_dirs(exe_names: &[&str]) -> Option<String> {
+    let targets: Vec<String> = exe_names.iter().map(|e| e.to_lowercase()).collect();
+    if targets.is_empty() {
+        return None;
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"] {
+        if let Some(v) = std::env::var_os(env_key) {
+            let p = std::path::PathBuf::from(v);
+            if env_key == "LOCALAPPDATA" {
+                roots.push(p.join("Programs"));
+            }
+            roots.push(p);
+        }
+    }
+    for root in roots {
+        if let Some(found) = walk_for_exe(&root, &targets, 0, 3) {
+            return Some(found.display().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn walk_for_exe(dir: &std::path::Path, targets: &[String], depth: usize, max_depth: usize) -> Option<std::path::PathBuf> {
+    if depth > max_depth {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let low = name.to_lowercase();
+                if targets.iter().any(|t| *t == low) {
+                    return Some(path);
+                }
+            }
+        } else if path.is_dir() && depth < max_depth {
+            subdirs.push(path);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = walk_for_exe(&sub, targets, depth + 1, max_depth) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_start_menu_shortcut(display_name: &str, aliases: &[&str]) -> Option<String> {
+    let mut needles: Vec<String> = vec![display_name.to_lowercase()];
+    for a in aliases {
+        let low = a.to_lowercase();
+        if low.len() >= 3 && !needles.contains(&low) {
+            needles.push(low);
+        }
+    }
+    let mut dirs = Vec::new();
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        dirs.push(std::path::PathBuf::from(pd).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    if let Some(ad) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(ad).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    for dir in dirs {
+        if let Some(found) = walk_for_lnk(&dir, &needles, 0, 4) {
+            return Some(found.display().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn walk_for_lnk(dir: &std::path::Path, needles: &[String], depth: usize, max_depth: usize) -> Option<std::path::PathBuf> {
+    if depth > max_depth {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("lnk")).unwrap_or(false) {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    let low = stem.to_lowercase();
+                    if needles.iter().any(|n| low.contains(n)) {
+                        return Some(path);
+                    }
+                }
+            }
+        } else if path.is_dir() && depth < max_depth {
+            subdirs.push(path);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = walk_for_lnk(&sub, needles, depth + 1, max_depth) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod universal_control_tests {
+    use super::*;
+    use rainydive_core::{find_catalog_app_by_id, EmergencyStop, HotkeyAction, ScrollDirection};
+
+    #[test]
+    fn catalog_launcher_hotkeys_and_scroll_respect_dry_run_and_cancel() {
+        let stop = EmergencyStop::new();
+        let token = stop.token();
+        let word = find_catalog_app_by_id("microsoft-word").unwrap();
+        let out = launch_catalog_app(word, true, &token).unwrap();
+        assert!(out.dry_run);
+        assert!(out.detail_mn.contains("Microsoft Word"));
+
+        let hk = execute_hotkey_action(HotkeyAction::NewTab, true, &token).unwrap();
+        assert!(hk.dry_run);
+
+        let sc = scroll_mouse(ScrollDirection::Down, 5, true, &token).unwrap();
+        assert!(sc.dry_run);
+
+        stop.trigger();
+        assert!(matches!(launch_catalog_app(word, false, &token), Err(ControlError::Cancelled)));
+        assert!(matches!(execute_hotkey_action(HotkeyAction::Copy, false, &token), Err(ControlError::Cancelled)));
+    }
+}
+

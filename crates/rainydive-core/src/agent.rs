@@ -174,6 +174,17 @@ pub fn classify_risk(intent: &Intent) -> RiskLevel {
         | Intent::ListFiles { .. }
         | Intent::OpenFolder { .. }
         | Intent::OpenApp { .. }
+        | Intent::OpenCatalogApp { .. }
+        | Intent::OpenDynamicApp { .. }
+        | Intent::SwitchApp { .. }
+        | Intent::CloseApp { .. }
+        | Intent::Hotkey { .. }
+        | Intent::Scroll { .. }
+        | Intent::PlayMusic { .. }
+        | Intent::OpenUrl { .. }
+        | Intent::CheckWeather { .. }
+        | Intent::ComposeEmail { .. }
+        | Intent::CheckTimeDate
         | Intent::Calculate { .. }
         | Intent::OpenAndType { .. }
         | Intent::WebSearch { .. }
@@ -562,6 +573,29 @@ pub fn describe_intent_mn(intent: &Intent) -> String {
         Intent::ListFiles { category, .. } => format!("{} жагсаах", category.label_mn()),
         Intent::OpenFolder { folder } => format!("Хавтас нээх ({})", folder),
         Intent::OpenApp { app } => format!("{} нээх", app.display_mn()),
+        Intent::OpenCatalogApp { name, .. } => format!("{} нээх", name),
+        Intent::OpenDynamicApp { query } => format!("«{}» программ нээх", query),
+        Intent::SwitchApp { target } => format!("{} руу шилжих", target),
+        Intent::CloseApp { target } => format!("{} хаах", target),
+        Intent::Hotkey { label_mn, .. } => label_mn.clone(),
+        Intent::Scroll { direction, .. } => match direction {
+            crate::intent::ScrollDirection::Up => "Дээш гүйлгэх".into(),
+            crate::intent::ScrollDirection::Down => "Доош гүйлгэх".into(),
+        },
+        Intent::PlayMusic { query, platform } => match query {
+            Some(q) => format!("{} дээр «{}» тоглуулах", platform, q),
+            None => "Хөгжим тоглуулах / түр зогсоох".into(),
+        },
+        Intent::OpenUrl { label, .. } => format!("{} нээх", label),
+        Intent::CheckWeather { city } => format!("{} цаг агаар шалгах", city),
+        Intent::ComposeEmail { to, .. } => {
+            if to.is_empty() {
+                "Шинэ имэйл бичих".into()
+            } else {
+                format!("{} руу имэйл бичих", to)
+            }
+        }
+        Intent::CheckTimeDate => "Одоогийн цаг ба огноо хэлэх".into(),
         Intent::Calculate { expression, computed_result, .. } => {
             if let Some(ans) = computed_result {
                 format!("Тооны машинд {} = {} бодох", expression, ans)
@@ -656,3 +690,5 @@ mod tests {
         assert!(clean.contains("[filtered]"));
     }
 }
+
+

@@ -14,13 +14,17 @@ use rainydive_core::{
     AuthDecision, TelegramStatus,
     generate_brain_reply, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
     ChatMessage, ChatReply, CloudAiPreset, ConversationHistory,
+    catalog_dtos, fetch_live_weather_mn, find_catalog_app, find_catalog_app_by_id,
+    CatalogAppDto, HotkeyAction,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
     autostart::{is_autostart_enabled, set_autostart_enabled},
     control::{
         adjust_system_volume, click_at, dictate_unicode, launch_app, open_url,
-        send_calculator_expression, send_ctrl_shortcut, wait_for_window_focus, VolumeAction,
+        close_app_window, execute_hotkey_action, launch_catalog_app, launch_dynamic_app,
+        scroll_mouse, send_calculator_expression, send_ctrl_shortcut, switch_to_app,
+        wait_for_window_focus, VolumeAction,
     },
     grid::cell_center,
     hotkey::HotkeyListener,
@@ -188,6 +192,29 @@ fn focus_window_in_mode(app: &AppHandle, mode: &str) {
     }
 }
 
+
+#[tauri::command]
+fn get_apps_catalog() -> Vec<CatalogAppDto> {
+    catalog_dtos()
+}
+
+#[tauri::command]
+fn open_catalog_app(
+    app_id: String,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<String, String> {
+    if state.stop.is_stopped() {
+        return Err("Яаралтай зогсоолт идэвхтэй байна.".to_string());
+    }
+    let Some(app) = find_catalog_app_by_id(&app_id) else {
+        return Err(format!("«{}» программ жагсаалтаас олдсонгүй.", app_id));
+    };
+    let dry_run = state.engine.lock().unwrap().config().dry_run;
+    let token = state.stop.token();
+    launch_catalog_app(app, dry_run, &token)
+        .map(|o| o.detail_mn)
+        .map_err(|e| e.to_string())
+}
 #[tauri::command]
 fn get_app_state(state: State<'_, Arc<SharedState>>) -> AppStateSnapshot {
     state.snapshot()
@@ -223,6 +250,136 @@ fn execute_command(
                 if let Ok(outcome) = launch_app(target, dry_run, &token) {
                     result.message_mn = outcome.detail_mn;
                 }
+            }
+            Intent::OpenCatalogApp { app_id, name } => {
+                if let Some(app) = find_catalog_app_by_id(app_id) {
+                    match launch_catalog_app(app, dry_run, &token) {
+                        Ok(o) => result.message_mn = o.detail_mn,
+                        Err(e) => result.message_mn = e.to_string(),
+                    }
+                } else {
+                    result.message_mn = format!("«{}» программ жагсаалтаас олдсонгүй.", name);
+                }
+            }
+            Intent::OpenDynamicApp { query } => {
+                match launch_dynamic_app(query, dry_run, &token) {
+                    Ok(o) => result.message_mn = o.detail_mn,
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::SwitchApp { target } => {
+                let hints: Vec<&str> = find_catalog_app(target)
+                    .map(|a| a.window_hints.to_vec())
+                    .unwrap_or_else(|| vec![target.as_str()]);
+                match switch_to_app(&hints, target, dry_run, &token) {
+                    Ok(o) => result.message_mn = o.detail_mn,
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::CloseApp { target } => {
+                let hints: Vec<&str> = find_catalog_app(target)
+                    .map(|a| a.window_hints.to_vec())
+                    .unwrap_or_else(|| vec![target.as_str()]);
+                match close_app_window(&hints, target, dry_run, &token) {
+                    Ok(o) => result.message_mn = o.detail_mn,
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::Hotkey { action, label_mn } => {
+                match execute_hotkey_action(*action, dry_run, &token) {
+                    Ok(o) => {
+                        result.message_mn = if o.dry_run {
+                            o.detail_mn
+                        } else {
+                            format!("{} гүйцэтгэлээ.", label_mn)
+                        };
+                    }
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::Scroll { direction, clicks } => {
+                match scroll_mouse(*direction, *clicks, dry_run, &token) {
+                    Ok(o) => result.message_mn = o.detail_mn,
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::PlayMusic { query, platform } => {
+                match query.as_deref() {
+                    Some(q) if platform == "spotify" => {
+                        let enc = rainydive_core::intent::percent_encode_query(q);
+                        let url = format!("https://open.spotify.com/search/{}", enc);
+                        let _ = open_url(&url, dry_run, &token);
+                        result.message_mn = format!("Spotify дээр «{}» хайж нээлээ.", q);
+                    }
+                    Some(q) => {
+                        let enc = rainydive_core::intent::percent_encode_query(q);
+                        let url = format!("https://www.youtube.com/results?search_query={}", enc);
+                        let _ = open_url(&url, dry_run, &token);
+                        result.message_mn = format!("YouTube дээр «{}» дуу хайж нээлээ.", q);
+                    }
+                    None if platform == "spotify" => {
+                        let _ = open_url("https://open.spotify.com", dry_run, &token);
+                        result.message_mn = "Spotify нээлээ.".to_string();
+                    }
+                    None if platform == "youtube" => {
+                        let _ = open_url("https://music.youtube.com", dry_run, &token);
+                        result.message_mn = "YouTube Music нээлээ.".to_string();
+                    }
+                    None => {
+                        let _ = execute_hotkey_action(HotkeyAction::MediaPlayPause, dry_run, &token);
+                        result.message_mn = "Хөгжим тоглуулах / түр зогсоох команд өглөө.".to_string();
+                    }
+                }
+            }
+            Intent::OpenUrl { label, url } => {
+                match open_url(url, dry_run, &token) {
+                    Ok(o) => {
+                        result.message_mn = if o.dry_run {
+                            o.detail_mn
+                        } else {
+                            format!("{} нээлээ.", label)
+                        };
+                    }
+                    Err(e) => result.message_mn = e.to_string(),
+                }
+            }
+            Intent::CheckWeather { city } => {
+                match fetch_live_weather_mn(city) {
+                    Ok(summary) => result.message_mn = summary,
+                    Err(_) => {
+                        let enc = rainydive_core::intent::percent_encode_query(city);
+                        let url = format!("https://wttr.in/{}", enc);
+                        let _ = open_url(&url, dry_run, &token);
+                        result.message_mn = format!("{} цаг агаарыг хөтчөөр нээлээ.", city);
+                    }
+                }
+            }
+            Intent::ComposeEmail { to, subject, body } => {
+                let mailto = format!(
+                    "mailto:{}?subject={}&body={}",
+                    to,
+                    rainydive_core::intent::percent_encode_query(subject),
+                    rainydive_core::intent::percent_encode_query(body)
+                );
+                let _ = open_url(&mailto, dry_run, &token);
+                result.message_mn = if to.is_empty() {
+                    "Шинэ имэйл бичих цонхыг нээлээ. Шалгаад илгээгээрэй.".to_string()
+                } else {
+                    format!("{} руу имэйл бичих цонхыг бэлдлээ. Шалгаад илгээгээрэй.", to)
+                };
+            }
+            Intent::CheckTimeDate => {
+                use chrono::Datelike;
+                use chrono::Timelike;
+                let now = chrono::Local::now();
+                result.message_mn = format!(
+                    "Одоо {} цаг {:02} минут, өнөөдөр {} оны {} сарын {}-ны өдөр байна.",
+                    now.hour(),
+                    now.minute(),
+                    now.year(),
+                    now.month(),
+                    now.day()
+                );
             }
             Intent::Calculate {
                 expression,
@@ -317,6 +474,44 @@ fn execute_command(
                         Intent::OpenApp { app: target } => {
                             if let Ok(o) = launch_app(&target, dry_run, &token) {
                                 last_app = Some(target);
+                                completed_steps.push(o.detail_mn);
+                            }
+                        }
+                        Intent::OpenCatalogApp { app_id, .. } => {
+                            if let Some(app) = find_catalog_app_by_id(&app_id) {
+                                if let Ok(o) = launch_catalog_app(app, dry_run, &token) {
+                                    if !dry_run {
+                                        let _ = wait_for_window_focus(app.window_hints, 3500, &token);
+                                    }
+                                    completed_steps.push(o.detail_mn);
+                                }
+                            }
+                        }
+                        Intent::OpenDynamicApp { query } => {
+                            if let Ok(o) = launch_dynamic_app(&query, dry_run, &token) {
+                                completed_steps.push(o.detail_mn);
+                            }
+                        }
+                        Intent::Hotkey { action, label_mn } => {
+                            if execute_hotkey_action(action, dry_run, &token).is_ok() {
+                                completed_steps.push(label_mn);
+                            }
+                        }
+                        Intent::Scroll { direction, clicks } => {
+                            if let Ok(o) = scroll_mouse(direction, clicks, dry_run, &token) {
+                                completed_steps.push(o.detail_mn);
+                            }
+                        }
+                        Intent::OpenUrl { label, url } => {
+                            if open_url(&url, dry_run, &token).is_ok() {
+                                completed_steps.push(format!("{} нээлээ", label));
+                            }
+                        }
+                        Intent::CloseApp { target } => {
+                            let hints: Vec<&str> = find_catalog_app(&target)
+                                .map(|a| a.window_hints.to_vec())
+                                .unwrap_or_else(|| vec![target.as_str()]);
+                            if let Ok(o) = close_app_window(&hints, &target, dry_run, &token) {
                                 completed_steps.push(o.detail_mn);
                             }
                         }
@@ -2112,6 +2307,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_state,
+            get_apps_catalog,
+            open_catalog_app,
             run_command,
             approve_action,
             cancel_action,
@@ -2166,3 +2363,5 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");
 }
+
+

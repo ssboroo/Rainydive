@@ -93,6 +93,53 @@ pub enum VolumeCommand {
     MuteToggle,
 }
 
+/// Universal & app-aware keyboard shortcut actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyAction {
+    Copy,
+    Paste,
+    Cut,
+    Undo,
+    Redo,
+    SelectAll,
+    Save,
+    NewFile,
+    Print,
+    Find,
+    ZoomIn,
+    ZoomOut,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PrevTab,
+    Refresh,
+    Back,
+    Forward,
+    Bookmark,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrev,
+    Fullscreen,
+    StartSlideshow,
+    ToggleMic,
+    ToggleCamera,
+    OpenTerminal,
+    CommandPalette,
+    RunCode,
+    Screenshot,
+    ShowDesktop,
+    SwitchWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollDirection {
+    Up,
+    Down,
+}
+
 /// Parsed user intent from Mongolian (Cyrillic/Latin) or natural conversational phrasing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -102,6 +149,17 @@ pub enum Intent {
     ListFiles { category: FileCategory, folder: Option<String> },
     OpenFolder { folder: String },
     OpenApp { app: AppTarget },
+    OpenCatalogApp { app_id: String, name: String },
+    OpenDynamicApp { query: String },
+    SwitchApp { target: String },
+    CloseApp { target: String },
+    Hotkey { action: HotkeyAction, label_mn: String },
+    Scroll { direction: ScrollDirection, clicks: i32 },
+    PlayMusic { query: Option<String>, platform: String },
+    OpenUrl { label: String, url: String },
+    CheckWeather { city: String },
+    ComposeEmail { to: String, subject: String, body: String },
+    CheckTimeDate,
     Calculate {
         expression: String,
         open_app: bool,
@@ -211,7 +269,7 @@ fn detect_risky_action(norm: &str) -> Option<&'static str> {
     }
     if contains_any(
         norm,
-        &["имэйл илгээ", "мэйл явуул", "мессеж илгээ", "илгээгээрэй", "ilgee", "send email", "send message"],
+        &["имэйл илгээ", "мессеж илгээ", "илгээгээрэй", "ilgee", "send message"],
     ) {
         return Some("Гадагш мессеж эсвэл имэйл илгээх үйлдэл");
     }
@@ -287,6 +345,26 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         return Intent::WebSearch { engine, query, url };
     }
 
+    // Everyday 1: Current local time & date (100% offline, before is_question)
+    if is_time_date_query(&cleaned) {
+        return Intent::CheckTimeDate;
+    }
+
+    // Everyday 2: Live weather check (before is_question because "цаг агаар ямар байна?" is a question)
+    if let Some(city) = parse_weather_query(&cleaned) {
+        return Intent::CheckWeather { city };
+    }
+
+    // Everyday 3: Compose email (opens pre-filled mailto: draft for user to review & send)
+    if let Some((to, subject, body)) = parse_compose_email(&cleaned) {
+        return Intent::ComposeEmail { to, subject, body };
+    }
+
+    // Everyday 4: Play music / YouTube song
+    if let Some((query, platform)) = parse_play_music(&cleaned) {
+        return Intent::PlayMusic { query, platform };
+    }
+
     // Prefer direct Calculate / OpenAndType intents over generic AgentPlan
     if contains_any(&cleaned, &["тооны машин", "тоны машин", "калькулятор", "calculator", "tooni mashin"]) {
         if let Some(expr) = extract_math_expression(&cleaned) {
@@ -297,6 +375,14 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
                 computed_result: computed,
             };
         }
+    }
+
+    // Compound "<app> нээгээд <action>" for any of the 100 apps (e.g. "Word нээгээд Сайн байна уу гэж бичээд хадгал")
+    if let Some(steps) = split_open_and_chain(&cleaned) {
+        return Intent::AgentPlan {
+            goal: raw.trim().to_string(),
+            steps_hint: steps,
+        };
     }
 
     if is_multi_step(&cleaned) {
@@ -331,6 +417,44 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
             if !text.is_empty() {
                 return Intent::Dictate {
                     text: text.to_string(),
+                };
+            }
+        }
+    }
+
+    // Suffix dictation: "Сайн байна уу гэж бич" / "... гэж бичээд"
+    if let Some(text) = extract_suffix_dictate(&cleaned) {
+        return Intent::Dictate { text };
+    }
+
+    // Universal & app-aware keyboard shortcuts
+    if let Some((action, label_mn)) = parse_hotkey_command(&cleaned) {
+        return Intent::Hotkey { action, label_mn };
+    }
+
+    // Mouse wheel scrolling ("доош гүйлгэ", "дээш гүйлгэ")
+    if let Some(dir) = parse_scroll_command(&cleaned) {
+        return Intent::Scroll { direction: dir, clicks: 5 };
+    }
+
+    // Popular web shortcuts & direct domain opening ("youtube нээ", "facebook нээ", "gmail нээ", "ikon.mn нээ")
+    if let Some((label, url)) = parse_open_url(&cleaned) {
+        return Intent::OpenUrl { label, url };
+    }
+
+    // 100-program catalog: Open / Switch / Close (skip native Paint/Notepad/Excel-merge/ListFiles collisions)
+    if !contains_any(&cleaned, &["нэгтгэ", "нийлүүл", "жагсаа", "файл", "баримт"]) {
+        if let Some(app) = crate::apps_catalog::find_catalog_app(&cleaned) {
+            if contains_any(&cleaned, &["хаа", "устга биш", "зогсоо", "close", "exit", "quit"]) {
+                return Intent::CloseApp { target: app.name.to_string() };
+            }
+            if contains_any(&cleaned, &["шилж", "гарга", "руу ор", "switch", "focus"]) {
+                return Intent::SwitchApp { target: app.name.to_string() };
+            }
+            if app.id != "microsoft-paint" {
+                return Intent::OpenCatalogApp {
+                    app_id: app.id.to_string(),
+                    name: app.name.to_string(),
                 };
             }
         }
@@ -487,6 +611,11 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
 
     if contains_any(&cleaned, &["хавтас", "folder", "havtas"]) {
         return Intent::OpenFolder { folder: cleaned };
+    }
+
+    // Dynamic fallback: any installed Windows program via Start Menu scanner ("<name> нээ" / "<name> хаа" / "<name> руу шилж")
+    if let Some(intent) = parse_dynamic_app_command(&cleaned) {
+        return intent;
     }
 
     if cleaned.split_whitespace().count() >= 3 {
@@ -905,6 +1034,284 @@ pub fn format_math_result(v: f64) -> String {
     }
 }
 
+
+fn is_time_date_query(cleaned: &str) -> bool {
+    contains_any(
+        cleaned,
+        &[
+            "хэдэн цаг", "цаг хэд", "одоо цаг", "хэдэн өдөр", "өнөөдөр хэд",
+            "огноо хэл", "огноо хэд", "what time", "current time", "today's date",
+        ],
+    )
+}
+
+fn parse_weather_query(cleaned: &str) -> Option<String> {
+    if !contains_any(cleaned, &["цаг агаар", "цаг уур", "weather", "tsag agaar"]) {
+        return None;
+    }
+    let mut city = cleaned.to_string();
+    for noise in [
+        "өнөөдөр", "маргааш", "одоо", "цаг агаар", "цаг уур", "tsag agaar", "weather",
+        "ямар байна", "ямар бэ", "хэлээд өг", "хар", "шалга", "үз", "хэл", "вэ", "бэ",
+        "хотын", "хотод", "дээр", "?", "!", ".", ",",
+    ] {
+        city = city.replace(noise, " ");
+    }
+    let trimmed = city.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        Some("Улаанбаатар".to_string())
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn parse_compose_email(cleaned: &str) -> Option<(String, String, String)> {
+    if !contains_any(
+        cleaned,
+        &["имэйл бич", "мэйл бич", "имэйл явуул", "мэйл явуул", "mail bich", "mail yavuul", "email bich", "compose email"],
+    ) && !(contains_any(cleaned, &["имэйл", "мэйл", "email", "mail"]) && cleaned.contains('@'))
+    {
+        return None;
+    }
+    let to = cleaned
+        .split_whitespace()
+        .find(|w| w.contains('@') && w.contains('.'))
+        .map(|w| w.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '<' | '>' | '"')))
+        .unwrap_or("")
+        .to_string();
+    let mut body = cleaned.to_string();
+    if !to.is_empty() {
+        body = body.replace(&to, " ");
+    }
+    for noise in [
+        "руу", "рүү", "имэйл бич", "мэйл бич", "имэйл явуул", "мэйл явуул",
+        "mail bich", "mail yavuul", "email bich", "compose email", "гэж",
+    ] {
+        body = body.replace(noise, " ");
+    }
+    let clean_body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some((to, String::new(), clean_body))
+}
+
+fn parse_play_music(cleaned: &str) -> Option<(Option<String>, String)> {
+    let has_play_verb = contains_any(
+        cleaned,
+        &["дуу тавь", "хөгжим тавь", "дуу тоглуул", "хөгжим тоглуул", "тавь", "тоглуул", "play "],
+    );
+    let has_music_context = contains_any(
+        cleaned,
+        &["дуу", "хөгжим", "youtube", "юүтүб", "ютүб", "ютуб", "spotify", "спотифай", "music", "song"],
+    );
+    if !has_play_verb || !has_music_context {
+        return None;
+    }
+    let platform = if contains_any(cleaned, &["spotify", "спотифай", "спотифи"]) {
+        "spotify".to_string()
+    } else {
+        "youtube".to_string()
+    };
+
+    let mut q = cleaned.to_string();
+    for noise in [
+        "youtube дээр", "юүтүб дээр", "ютүб дээр", "ютуб дээр",
+        "spotify дээр", "спотифай дээр", "youtube", "юүтүб", "ютүб", "ютуб",
+        "spotify", "спотифай", "дуу тавь", "хөгжим тавь", "дуу тоглуул", "хөгжим тоглуул",
+        "тавиад өг", "тавь", "тоглуул", "play", "дуу", "хөгжим", "нээгээд",
+    ] {
+        q = q.replace(noise, " ");
+    }
+    let trimmed = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        Some((None, if cleaned.contains("youtube") || cleaned.contains("юүтүб") || cleaned.contains("spotify") || cleaned.contains("спотифай") { platform } else { "system".to_string() }))
+    } else {
+        Some((Some(trimmed), platform))
+    }
+}
+
+fn parse_open_url(cleaned: &str) -> Option<(String, String)> {
+    let wants_open = contains_any(cleaned, &["нээ", "ор", "open", "nee", "үз", "хар"]);
+    let sites: &[(&[&str], &str, &str)] = &[
+        (&["youtube", "юүтүб", "ютүб", "ютуб"], "YouTube", "https://www.youtube.com"),
+        (&["facebook", "фэйсбүүк", "фейсбүүк"], "Facebook", "https://www.facebook.com"),
+        (&["gmail", "жимэйл", "жмэйл"], "Gmail", "https://mail.google.com"),
+        (&["google maps", "газрын зураг", "гүүгл мапс"], "Google Maps", "https://maps.google.com"),
+        (&["instagram", "инстаграм"], "Instagram", "https://www.instagram.com"),
+        (&["wikipedia", "википедиа", "википеди"], "Wikipedia", "https://mn.wikipedia.org"),
+        (&["twitter", "твиттер", "x.com"], "X", "https://x.com"),
+    ];
+    for (keys, label, url) in sites {
+        if contains_any(cleaned, keys) && (wants_open || cleaned.split_whitespace().count() <= 2) {
+            // Avoid stealing "facebook messenger" from the 100-app catalog
+            if *label == "Facebook" && contains_any(cleaned, &["messenger", "мессенжер"]) {
+                continue;
+            }
+            return Some(((*label).to_string(), (*url).to_string()));
+        }
+    }
+    // Direct domain: "ikon.mn нээ", "google.com нээ"
+    if wants_open {
+        for tok in cleaned.split_whitespace() {
+            let clean_tok = tok.trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?'));
+            if (clean_tok.ends_with(".mn")
+                || clean_tok.ends_with(".com")
+                || clean_tok.ends_with(".org")
+                || clean_tok.ends_with(".net")
+                || clean_tok.ends_with(".io")
+                || clean_tok.ends_with(".ai"))
+                && !clean_tok.contains('@')
+                && clean_tok.len() >= 4
+            {
+                let url = if clean_tok.starts_with("http://") || clean_tok.starts_with("https://") {
+                    clean_tok.to_string()
+                } else {
+                    format!("https://{}", clean_tok)
+                };
+                return Some((clean_tok.to_string(), url));
+            }
+        }
+    }
+    None
+}
+
+fn extract_suffix_dictate(cleaned: &str) -> Option<String> {
+    for suffix in [" гэж бичээд", " гэж бич", " гэж шив", " gej bich"] {
+        if let Some(before) = cleaned.strip_suffix(suffix) {
+            let text = before.trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_hotkey_command(cleaned: &str) -> Option<(HotkeyAction, String)> {
+    let table: &[(&[&str], HotkeyAction, &str)] = &[
+        (&["хаасан таб сэргээ", "таб сэргээ", "reopen tab"], HotkeyAction::ReopenTab, "Хаасан таб сэргээх (Ctrl+Shift+T)"),
+        (&["шинэ таб", "таб нээ", "new tab"], HotkeyAction::NewTab, "Шинэ таб нээх (Ctrl+T)"),
+        (&["таб хаа", "close tab"], HotkeyAction::CloseTab, "Таб хаах (Ctrl+W)"),
+        (&["дараагийн таб", "next tab"], HotkeyAction::NextTab, "Дараагийн таб (Ctrl+Tab)"),
+        (&["өмнөх таб", "prev tab", "previous tab"], HotkeyAction::PrevTab, "Өмнөх таб (Ctrl+Shift+Tab)"),
+        (&["шинэчлэ", "хуудас шинэчлэ", "refresh", "reload"], HotkeyAction::Refresh, "Хуудас шинэчлэх (F5)"),
+        (&["хавчуурга", "bookmark"], HotkeyAction::Bookmark, "Хавчуурга нэмэх (Ctrl+D)"),
+        (&["дараагийн дуу", "next track", "next song"], HotkeyAction::MediaNext, "Дараагийн дуу"),
+        (&["өмнөх дуу", "previous track", "prev song"], HotkeyAction::MediaPrev, "Өмнөх дуу"),
+        (&["түр зогсоо", "тоглуул", "пауз", "play pause"], HotkeyAction::MediaPlayPause, "Тоглуулах / Түр зогсоох"),
+        (&["бүтэн дэлгэц", "fullscreen"], HotkeyAction::Fullscreen, "Бүтэн дэлгэц (F11)"),
+        (&["слайд эхлүүл", "танилцуулга эхлүүл", "start slideshow"], HotkeyAction::StartSlideshow, "Слайд эхлүүлэх (F5)"),
+        (&["микрофон хаа", "микрофон нээ", "микрофон унтраа", "mute mic", "toggle mic"], HotkeyAction::ToggleMic, "Микрофон хаах/нээх"),
+        (&["камер хаа", "камер нээ", "камер унтраа", "toggle camera"], HotkeyAction::ToggleCamera, "Камер хаах/нээх"),
+        (&["терминал нээ", "open terminal"], HotkeyAction::OpenTerminal, "Терминал нээх (Ctrl+`)"),
+        (&["команд палетт", "command palette"], HotkeyAction::CommandPalette, "Команд палетт (Ctrl+Shift+P)"),
+        (&["дэлгэцийн зураг", "скриншот", "screenshot"], HotkeyAction::Screenshot, "Дэлгэцийн зураг авах (Win+Shift+S)"),
+        (&["ширээний дэлгэц", "десктоп хар", "show desktop"], HotkeyAction::ShowDesktop, "Ширээний дэлгэц (Win+D)"),
+        (&["цонх соль", "switch window", "alt tab"], HotkeyAction::SwitchWindow, "Цонх солих (Alt+Tab)"),
+        (&["бүгдийг сонго", "select all"], HotkeyAction::SelectAll, "Бүгдийг сонгох (Ctrl+A)"),
+        (&["дахин хий", "redo"], HotkeyAction::Redo, "Дахин хийх (Ctrl+Y)"),
+        (&["шинэ файл", "new file"], HotkeyAction::NewFile, "Шинэ файл (Ctrl+N)"),
+        (&["хуул", "копи", "copy"], HotkeyAction::Copy, "Хуулах (Ctrl+C)"),
+        (&["буулга", "пэйст", "paste"], HotkeyAction::Paste, "Буулгах (Ctrl+V)"),
+        (&["зүс", "тасла", "cut"], HotkeyAction::Cut, "Зүсэх (Ctrl+X)"),
+        (&["буцаа", "undo"], HotkeyAction::Undo, "Буцаах (Ctrl+Z)"),
+        (&["хадгал", "save"], HotkeyAction::Save, "Хадгалах (Ctrl+S)"),
+        (&["хэвлэ", "принт", "print"], HotkeyAction::Print, "Хэвлэх (Ctrl+P)"),
+    ];
+    for (needles, act, label) in table {
+        if contains_any(cleaned, needles) {
+            // Don't hijack "цонх буцаа" (WindowCommand::Restore) or "файл хай"
+            if *act == HotkeyAction::Undo && cleaned.contains("цонх") {
+                continue;
+            }
+            if *act == HotkeyAction::Save && contains_any(cleaned, &["тэмдэглэл", "notepad", "нотпад"]) {
+                continue;
+            }
+            return Some((*act, (*label).to_string()));
+        }
+    }
+    None
+}
+
+fn parse_scroll_command(cleaned: &str) -> Option<ScrollDirection> {
+    if !contains_any(cleaned, &["гүйлгэ", "скролл", "scroll", "guilge"]) {
+        return None;
+    }
+    if contains_any(cleaned, &["дээш", "up", "deesh"]) {
+        Some(ScrollDirection::Up)
+    } else {
+        Some(ScrollDirection::Down)
+    }
+}
+
+fn split_open_and_chain(cleaned: &str) -> Option<Vec<String>> {
+    if !cleaned.contains(" нээгээд ") {
+        return None;
+    }
+    // Keep Notepad OpenAndType handled directly
+    if contains_any(cleaned, &["тэмдэглэл", "нотпад", "notepad", "temdeglel"]) {
+        return None;
+    }
+    // Ignore polite suffix "нээгээд өг"
+    if cleaned.ends_with("нээгээд өг") || cleaned.ends_with("нээгээд өгөөч") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut iter = cleaned.splitn(2, " нээгээд ");
+    let first = iter.next()?.trim();
+    let rest = iter.next()?.trim();
+    if first.is_empty() || rest.is_empty() {
+        return None;
+    }
+    parts.push(format!("{} нээ", first));
+    // Also split "бичээд хадгал"
+    if let Some((before_save, after_save)) = rest.split_once(" бичээд ") {
+        parts.push(format!("{} бич", before_save.trim()));
+        if !after_save.trim().is_empty() {
+            parts.push(after_save.trim().to_string());
+        }
+    } else {
+        parts.push(rest.to_string());
+    }
+    if parts.len() >= 2 {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+fn parse_dynamic_app_command(cleaned: &str) -> Option<Intent> {
+    for suffix in [" нээгээд өг", " нээгээч", " нээ", " ажиллуул", " open", " nee"] {
+        if let Some(name) = cleaned.strip_suffix(suffix) {
+            let target = name.trim();
+            if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                return Some(Intent::OpenDynamicApp {
+                    query: target.to_string(),
+                });
+            }
+        }
+    }
+    for suffix in [" хаа", " close", " exit"] {
+        if let Some(name) = cleaned.strip_suffix(suffix) {
+            let target = name.trim();
+            if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                return Some(Intent::CloseApp {
+                    target: target.to_string(),
+                });
+            }
+        }
+    }
+    for suffix in [" руу шилж", " рүү шилж", " гарга"] {
+        if let Some(name) = cleaned.strip_suffix(suffix) {
+            let target = name.trim();
+            if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                return Some(Intent::SwitchApp {
+                    target: target.to_string(),
+                });
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1083,4 +1490,77 @@ mod tests {
             Intent::Volume { action: VolumeCommand::Up { steps: 5 } }
         );
     }
+
+    #[test]
+    fn parses_100_catalog_apps_and_universal_actions() {
+        assert_eq!(
+            parse_command("Word нээ", &[]),
+            Intent::OpenCatalogApp {
+                app_id: "microsoft-word".into(),
+                name: "Microsoft Word".into(),
+            }
+        );
+        assert_eq!(
+            parse_command("Телеграм хаа", &[]),
+            Intent::CloseApp { target: "Telegram".into() }
+        );
+        assert_eq!(
+            parse_command("Фотошоп руу шилж", &[]),
+            Intent::SwitchApp { target: "Adobe Photoshop".into() }
+        );
+        assert_eq!(
+            parse_command("Шинэ таб нээ", &[]),
+            Intent::Hotkey {
+                action: HotkeyAction::NewTab,
+                label_mn: "Шинэ таб нээх (Ctrl+T)".into(),
+            }
+        );
+        assert_eq!(
+            parse_command("доош гүйлгэ", &[]),
+            Intent::Scroll { direction: ScrollDirection::Down, clicks: 5 }
+        );
+        match parse_command("Word нээгээд Сайн байна уу гэж бичээд хадгал", &[]) {
+            Intent::AgentPlan { steps_hint, .. } => assert_eq!(steps_hint.len(), 3),
+            other => panic!("expected 3-step AgentPlan, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_everyday_youtube_weather_email_time_and_urls() {
+        assert_eq!(
+            parse_command("YouTube нээ", &[]),
+            Intent::OpenUrl {
+                label: "YouTube".into(),
+                url: "https://www.youtube.com".into(),
+            }
+        );
+        assert_eq!(
+            parse_command("YouTube дээр The HU дуу тавь", &[]),
+            Intent::PlayMusic {
+                query: Some("the hu".into()),
+                platform: "youtube".into(),
+            }
+        );
+        assert_eq!(
+            parse_command("өнөөдөр цаг агаар ямар байна?", &[]),
+            Intent::CheckWeather { city: "Улаанбаатар".into() }
+        );
+        assert_eq!(
+            parse_command("Дархан цаг агаар хар", &[]),
+            Intent::CheckWeather { city: "дархан".into() }
+        );
+        assert_eq!(
+            parse_command("одоо хэдэн цаг болж байна?", &[]),
+            Intent::CheckTimeDate
+        );
+        match parse_command("boroo@rainy.studio руу мэйл бич сайн байна уу", &[]) {
+            Intent::ComposeEmail { to, body, .. } => {
+                assert_eq!(to, "boroo@rainy.studio");
+                assert!(body.contains("сайн байна уу"));
+            }
+            other => panic!("expected ComposeEmail, got {:?}", other),
+        }
+    }
 }
+
+

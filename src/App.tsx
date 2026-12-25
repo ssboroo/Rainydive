@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   Activity,
   Grid3X3,
+  LayoutGrid,
   Minimize2,
   Minus,
   X,
@@ -26,6 +27,7 @@ import type {
 import { AgentJournal } from "./views/AgentJournal";
 import { Personalization } from "./views/Personalization";
 import { SettingsPrivacy } from "./views/SettingsPrivacy";
+import { ToolsApps } from "./views/ToolsApps";
 import { ToolsWorkbench } from "./views/ToolsWorkbench";
 
 const SETTINGS_TABS: {
@@ -35,6 +37,7 @@ const SETTINGS_TABS: {
 }[] = [
   { id: "settings", label: "Тохиргоо ба Нууцлал", icon: Settings2 },
   { id: "personal", label: "Миний хэллэг", icon: Sparkles },
+  { id: "apps", label: "100+ Программ", icon: LayoutGrid },
   { id: "tools", label: "Хэрэгслүүд", icon: Grid3X3 },
   { id: "agent", label: "Агент ба Журнал", icon: Activity },
 ];
@@ -42,7 +45,7 @@ const SETTINGS_TABS: {
 function initialModeFromHash(): WindowMode {
   const hash = window.location.hash.replace("#", "");
   if (hash === "pill") return "pill";
-  if (hash === "settings" || hash === "tools" || hash === "personal" || hash === "agent") {
+  if (hash === "settings" || hash === "tools" || hash === "apps" || hash === "personal" || hash === "agent") {
     return "settings";
   }
   return "card";
@@ -50,7 +53,7 @@ function initialModeFromHash(): WindowMode {
 
 function initialTabFromHash(): ExpandedTab {
   const hash = window.location.hash.replace("#", "") as ExpandedTab;
-  return ["settings", "personal", "tools", "agent"].includes(hash) ? hash : "settings";
+  return ["settings", "personal", "tools", "apps", "agent"].includes(hash) ? hash : "settings";
 }
 
 export const App: React.FC = () => {
@@ -399,6 +402,8 @@ export const App: React.FC = () => {
             />
           )}
 
+          {activeTab === "apps" && <ToolsApps />}
+
           {activeTab === "tools" && <ToolsWorkbench onRunCommand={handleRunCommand} />}
 
           {activeTab === "agent" && (
@@ -421,3 +426,6 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
+
+

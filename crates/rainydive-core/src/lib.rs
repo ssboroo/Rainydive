@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod apps_catalog;
 pub mod chat;
 pub mod cloud;
 pub mod excel;
@@ -7,6 +8,7 @@ pub mod personal;
 pub mod secret;
 pub mod speech;
 pub mod telegram;
+pub mod weather;
 
 pub use agent::{
     AgentEngine, AgentState, CancelToken, EmergencyStop, JournalEntry, PendingApproval, RiskLevel,
@@ -15,7 +17,9 @@ pub use agent::{
 pub use agent::{AgentStepEvent, GoalPendingApproval, GoalRiskLevel, GoalRunResult, GoalTaskState,
     ObservationContext, ObservedElement, PlannedStep, StepPhase};
 pub use excel::{inspect_excel, merge_excel_files, ExcelError, ExcelInspectSummary, ExcelMergeSummary};
-pub use intent::{eval_math_expression, extract_math_expression, format_math_result, parse_command, AppTarget, FileCategory, Intent, VolumeCommand, WindowCommand};
+pub use apps_catalog::{all_catalog_apps, catalog_dtos, find_catalog_app, find_catalog_app_by_id, CatalogApp, CatalogAppDto, APPS_CATALOG};
+pub use intent::{eval_math_expression, extract_math_expression, format_math_result, parse_command, AppTarget, FileCategory, HotkeyAction, Intent, ScrollDirection, VolumeCommand, WindowCommand};
+pub use weather::fetch_live_weather_mn;
 pub use personal::{
     AppSettings, CloudLlmProvider, CloudSttProvider, CustomPhrase, OfflineSpeechModel,
     OperatingMode, PersonalStore, VoiceProfile,
@@ -39,3 +43,5 @@ pub use chat::{
     local_mongolian_fallback, sanitize_for_speech, AiBrainConfig, AiBrainMode, AiBrainStatus,
     ChatMessage, ChatReply, CloudAiPreset, ConversationHistory, RAINY_SYSTEM_PROMPT_MN,
 };
+
+
