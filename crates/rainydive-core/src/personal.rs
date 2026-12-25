@@ -1,0 +1,271 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::secret::{protect_bytes, unprotect_bytes, SecretError};
+
+#[derive(Debug, Error)]
+pub enum PersonalError {
+    #[error("Тохиргоо хадгалах IO алдаа: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON алдаа: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Шифрлэлтийн алдаа: {0}")]
+    Secret(#[from] SecretError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperatingMode {
+    Offline,
+    CloudAgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfflineSpeechModel {
+    WhisperMn,
+    /// Experimental: Moonshine currently disables streaming live mode until MN weights stabilize.
+    MoonshineMnExperimental,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudSttProvider {
+    Gemini,
+    OpenAi,
+    /// Experimental: requires manual OAuth token refresh.
+    Chirp3Experimental,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudLlmProvider {
+    Gemini,
+    OpenAi,
+    Claude,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub mode: OperatingMode,
+    pub wake_word_enabled: bool,
+    pub wake_word: String,
+    pub dry_run_default: bool,
+    pub offline_speech_model: OfflineSpeechModel,
+    pub cloud_stt_provider: CloudSttProvider,
+    pub cloud_llm_provider: CloudLlmProvider,
+    pub step_budget: usize,
+    pub emergency_hotkey: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            mode: OperatingMode::Offline,
+            wake_word_enabled: true,
+            wake_word: "Рэйни".to_string(),
+            dry_run_default: false,
+            offline_speech_model: OfflineSpeechModel::WhisperMn,
+            cloud_stt_provider: CloudSttProvider::Gemini,
+            cloud_llm_provider: CloudLlmProvider::Gemini,
+            step_budget: 12,
+            emergency_hotkey: "Ctrl+Alt+Pause".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomPhrase {
+    pub id: String,
+    pub name: String,
+    pub trigger: String,
+    pub action_command: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceProfile {
+    pub owner_name: String,
+    pub samples_count: u32,
+    pub calibrated: bool,
+    pub embedding_fingerprint: String,
+}
+
+impl Default for VoiceProfile {
+    fn default() -> Self {
+        Self {
+            owner_name: "Хэрэглэгч".to_string(),
+            samples_count: 0,
+            calibrated: false,
+            embedding_fingerprint: String::new(),
+        }
+    }
+}
+
+/// Manages settings, custom phrases («Миний хэллэг»), and encrypted voice profile («Миний хоолой»).
+#[derive(Debug, Clone)]
+pub struct PersonalStore {
+    root: PathBuf,
+}
+
+impl PersonalStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
+    fn phrases_path(&self) -> PathBuf {
+        self.root.join("phrases.json")
+    }
+
+    fn speaker_path(&self) -> PathBuf {
+        self.root.join("speaker.json")
+    }
+
+    pub fn load_settings(&self) -> AppSettings {
+        fs::read_to_string(self.settings_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), PersonalError> {
+        fs::create_dir_all(&self.root)?;
+        let json = serde_json::to_string_pretty(settings)?;
+        fs::write(self.settings_path(), json)?;
+        Ok(())
+    }
+
+    pub fn load_phrases(&self) -> Vec<CustomPhrase> {
+        if let Ok(raw) = fs::read_to_string(self.phrases_path()) {
+            if let Ok(list) = serde_json::from_str::<Vec<CustomPhrase>>(&raw) {
+                return list;
+            }
+        }
+        default_phrases()
+    }
+
+    pub fn save_phrases(&self, phrases: &[CustomPhrase]) -> Result<(), PersonalError> {
+        fs::create_dir_all(&self.root)?;
+        let json = serde_json::to_string_pretty(phrases)?;
+        fs::write(self.phrases_path(), json)?;
+        Ok(())
+    }
+
+    pub fn upsert_phrase(&self, phrase: CustomPhrase) -> Result<Vec<CustomPhrase>, PersonalError> {
+        let mut phrases = self.load_phrases();
+        if let Some(existing) = phrases.iter_mut().find(|p| p.id == phrase.id) {
+            *existing = phrase;
+        } else {
+            phrases.push(phrase);
+        }
+        self.save_phrases(&phrases)?;
+        Ok(phrases)
+    }
+
+    pub fn delete_phrase(&self, id: &str) -> Result<Vec<CustomPhrase>, PersonalError> {
+        let mut phrases = self.load_phrases();
+        phrases.retain(|p| p.id != id);
+        self.save_phrases(&phrases)?;
+        Ok(phrases)
+    }
+
+    /// Loads encrypted speaker.json, automatically migrating plaintext files.
+    pub fn load_voice_profile(&self) -> Result<VoiceProfile, PersonalError> {
+        let path = self.speaker_path();
+        if !path.exists() {
+            return Ok(VoiceProfile::default());
+        }
+        let raw = fs::read_to_string(&path)?;
+        let (bytes, migrated) = unprotect_bytes(&raw)?;
+        let profile: VoiceProfile = serde_json::from_slice(&bytes)?;
+        if migrated {
+            let _ = self.save_voice_profile(&profile);
+        }
+        Ok(profile)
+    }
+
+    pub fn save_voice_profile(&self, profile: &VoiceProfile) -> Result<(), PersonalError> {
+        fs::create_dir_all(&self.root)?;
+        let json = serde_json::to_vec(profile)?;
+        let protected = protect_bytes(&json)?;
+        fs::write(self.speaker_path(), protected)?;
+        Ok(())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+pub fn default_phrases() -> Vec<CustomPhrase> {
+    vec![
+        CustomPhrase {
+            id: "phrase-morning-excel".to_string(),
+            name: "Өглөөний тайлан".to_string(),
+            trigger: "өглөөний тайлан".to_string(),
+            action_command: "Excel файлуудыг нэгтгэ".to_string(),
+            enabled: true,
+        },
+        CustomPhrase {
+            id: "phrase-quick-calc".to_string(),
+            name: "Тооцоо бодох".to_string(),
+            trigger: "тооцоо бодъё".to_string(),
+            action_command: "Тооны машин нээ".to_string(),
+            enabled: true,
+        },
+        CustomPhrase {
+            id: "phrase-pdf-list".to_string(),
+            name: "Гэрээнүүд харах".to_string(),
+            trigger: "гэрээнүүдээ харъя".to_string(),
+            action_command: "PDF файлуудыг жагсаа".to_string(),
+            enabled: true,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn persists_settings_phrases_and_encrypted_voice_profile() {
+        let dir = tempdir().unwrap();
+        let store = PersonalStore::new(dir.path());
+
+        let mut settings = store.load_settings();
+        assert_eq!(settings.mode, OperatingMode::Offline);
+        settings.dry_run_default = true;
+        store.save_settings(&settings).unwrap();
+        assert!(store.load_settings().dry_run_default);
+
+        let updated = store
+            .upsert_phrase(CustomPhrase {
+                id: "custom-1".into(),
+                name: "Тэмдэглэл".into(),
+                trigger: "тэмдэглэл авъя".into(),
+                action_command: "Notepad нээ".into(),
+                enabled: true,
+            })
+            .unwrap();
+        assert!(updated.iter().any(|p| p.id == "custom-1"));
+
+        let profile = VoiceProfile {
+            owner_name: "Бороо".into(),
+            samples_count: 5,
+            calibrated: true,
+            embedding_fingerprint: "fp-secret-vector".into(),
+        };
+        store.save_voice_profile(&profile).unwrap();
+        let disk = fs::read_to_string(dir.path().join("speaker.json")).unwrap();
+        assert!(!disk.contains("fp-secret-vector"));
+        assert_eq!(store.load_voice_profile().unwrap().owner_name, "Бороо");
+    }
+}

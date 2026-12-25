@@ -1,0 +1,20 @@
+# Build artifacts
+/target
+/src-tauri/target
+/dist
+/node_modules
+/build
+
+# Environment & local secrets
+.env
+.env.local
+*.local
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+*.swp
+
+# Generated Tauri build artifacts
+/src-tauri/gen/schemas
+/src-tauri/icons/*.png
