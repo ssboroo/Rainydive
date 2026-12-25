@@ -8,7 +8,7 @@ use rainydive_core::{
     CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, WindowCommand, ModelInfo,
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
-    SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
+    LicenseManager, LicenseStatusDto, SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
     detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
     authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
     AuthDecision, TelegramStatus,
@@ -71,6 +71,7 @@ pub struct SharedState {
     pub stop: EmergencyStop,
     pub personal: PersonalStore,
     pub secrets: SecretStore,
+    pub license: LicenseManager,
     pub models: ModelManager,
     pub listening: Mutex<bool>,
     pub audio_level: Mutex<AudioLevel>,
@@ -90,6 +91,7 @@ impl SharedState {
     pub fn new(data_dir: PathBuf) -> Self {
         let personal = PersonalStore::new(data_dir.join("personal"));
         let secrets = SecretStore::new(data_dir.join("vault.dat"));
+        let license = LicenseManager::new(data_dir.join("license.dat"), env!("CARGO_PKG_VERSION"));
         let models = ModelManager::new(ModelManager::default_dir());
         let settings = personal.load_settings();
         let stop = EmergencyStop::new();
@@ -123,6 +125,7 @@ impl SharedState {
             stop,
             personal,
             secrets,
+            license,
             models,
             listening: Mutex::new(false),
             audio_level: Mutex::new(AudioLevel::default()),
@@ -203,6 +206,7 @@ fn open_catalog_app(
     app_id: String,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<String, String> {
+    state.license.ensure_allowed()?;
     if state.stop.is_stopped() {
         return Err("Яаралтай зогсоолт идэвхтэй байна.".to_string());
     }
@@ -235,6 +239,7 @@ fn execute_command(
     app: &AppHandle,
     state: &SharedState,
 ) -> Result<RouteResult, String> {
+    state.license.ensure_allowed()?;
     let settings = state.personal.load_settings();
     let phrases = state.personal.load_phrases();
     let mut result = {
@@ -717,6 +722,11 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     if !*state.listening.lock().unwrap() || state.stop.is_stopped() || pcm.len() < 3_200 {
         return;
     }
+    if let Err(msg) = state.license.ensure_allowed() {
+        set_audio_status(app, state, &msg);
+        finish_voice_turn(app, state);
+        return;
+    }
     emit_voice_state(app, "transcribing");
 
     let settings = state.personal.load_settings();
@@ -1136,6 +1146,7 @@ async fn send_chat_message(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<ChatReply, String> {
+    state.license.ensure_allowed()?;
     let st = Arc::clone(&state);
     let app_clone = app.clone();
     let should_speak = speak.unwrap_or(true);
@@ -1306,7 +1317,7 @@ fn start_telegram_worker(app: AppHandle, state: Arc<SharedState>) {
                             } else if text.starts_with("/status") {
                                 let snap = state.snapshot();
                                 format!(
-                                    "RAINYDIVE v2.2.0 төлөв:
+                                    "RAINYDIVE v2.4.0 төлөв:
 • Горим: {:?}
 • Төлөв: {:?}
 • Яаралтай зогсоолт: {}
@@ -1508,6 +1519,12 @@ fn toggle_listening(
     }
 
     if enabled {
+        if let Err(msg) = state.license.ensure_allowed() {
+            *state.audio_status_mn.lock().unwrap() = msg;
+            *state.listening.lock().unwrap() = false;
+            emit_state(&app, &state);
+            return state.snapshot();
+        }
         let preferred = state.selected_audio_device.lock().unwrap().clone();
         let app_for_lvl = app.clone();
         let state_for_lvl = Arc::clone(&state);
@@ -2152,6 +2169,7 @@ async fn run_agent_goal(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<GoalRunResult, String> {
+    state.license.ensure_allowed()?;
     let goal = goal.trim().to_string();
     if goal.is_empty() {
         return Err("Зорилгоо бичнэ үү.".into());
@@ -2216,6 +2234,52 @@ fn get_agent_state(state: State<'_, Arc<SharedState>>) -> GoalTaskState {
     state.engine.lock().unwrap().goal_state()
 }
 
+
+
+#[tauri::command]
+fn get_license_status(state: State<'_, Arc<SharedState>>) -> LicenseStatusDto {
+    state.license.current_status()
+}
+
+#[tauri::command]
+async fn activate_license_key(
+    key: String,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<LicenseStatusDto, String> {
+    let st = Arc::clone(&state);
+    let dto = tauri::async_runtime::spawn_blocking(move || st.license.activate_key(&key))
+        .await
+        .map_err(|e| format!("Лиценз идэвхжүүлэх алдаа: {e}"))??;
+    let _ = app.emit("rainydive://license-status", &dto);
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn refresh_license(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<LicenseStatusDto, String> {
+    let st = Arc::clone(&state);
+    let dto = tauri::async_runtime::spawn_blocking(move || st.license.sync_with_server())
+        .await
+        .map_err(|e| format!("Лиценз шалгах алдаа: {e}"))?;
+    let _ = app.emit("rainydive://license-status", &dto);
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn deactivate_license(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<LicenseStatusDto, String> {
+    let st = Arc::clone(&state);
+    let dto = tauri::async_runtime::spawn_blocking(move || st.license.deactivate_local())
+        .await
+        .map_err(|e| format!("Лиценз салгах алдаа: {e}"))??;
+    let _ = app.emit("rainydive://license-status", &dto);
+    Ok(dto)
+}
 
 pub fn run() {
     let single_guard = match SingleInstanceGuard::acquire() {
@@ -2303,6 +2367,16 @@ pub fn run() {
 
             // 3. Auto-start Telegram Bot remote control worker if enabled
             start_telegram_worker(app.handle().clone(), Arc::clone(&shared_for_setup));
+
+            // 4. Sync 3-day trial / license status with Cloudflare Worker in background
+            let lic_app = app.handle().clone();
+            let lic_state = Arc::clone(&shared_for_setup);
+            let _ = std::thread::Builder::new()
+                .name("rainydive-license-sync".into())
+                .spawn(move || {
+                    let dto = lic_state.license.sync_with_server();
+                    let _ = lic_app.emit("rainydive://license-status", &dto);
+                });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2359,9 +2433,12 @@ pub fn run() {
             save_telegram_config,
             test_telegram_message,
             clear_telegram_token,
+            get_license_status,
+            activate_license_key,
+            refresh_license,
+            deactivate_license,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");
 }
-
 

@@ -29,8 +29,10 @@ import type {
   CloudAiPreset,
   RainyVoiceStatus,
   SpeechEngineStatus,
+  LicenseStatusDto,
   TelegramStatus,
 } from "../lib/types";
+import { formatRemainingMn } from "./LicenseGate";
 
 interface SettingsPrivacyProps {
   state: AppStateSnapshot;
@@ -38,6 +40,8 @@ interface SettingsPrivacyProps {
   onSaveSettings: (s: AppSettings) => Promise<void>;
   onSaveApiKey: (provider: string, key: string) => Promise<void>;
   onClearApiKeys: () => Promise<void>;
+  license?: LicenseStatusDto | null;
+  onLicenseUpdated?: (dto: LicenseStatusDto) => void;
   onReopenOnboarding?: () => void;
 }
 
@@ -54,8 +58,13 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   onSaveSettings,
   onSaveApiKey,
   onClearApiKeys,
+  license = null,
+  onLicenseUpdated,
   onReopenOnboarding,
 }) => {
+  const [licKeyInput, setLicKeyInput] = useState("");
+  const [licBusy, setLicBusy] = useState(false);
+  const [licNote, setLicNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
@@ -331,6 +340,147 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
 
   return (
     <div className="h-full overflow-y-auto px-5 py-2.5 space-y-2.5">
+      {/* Row 0: License & 3-Day Trial Card */}
+      <div className="studio-surface rounded-2xl px-4 py-3 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-[#1764FF]/10 border border-[#1764FF]/20 flex items-center justify-center shrink-0">
+              <KeyRound className="w-4.5 h-4.5 text-[#1764FF]" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-[13px] font-semibold text-[#111827]">Лиценз ба Туршилт</h2>
+                {license && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                      license.status === "active"
+                        ? "bg-emerald-500/15 text-emerald-700"
+                        : license.status === "trial"
+                          ? "bg-[#1764FF]/12 text-[#1764FF]"
+                          : "bg-rose-500/15 text-rose-700"
+                    }`}
+                  >
+                    {license.status === "active"
+                      ? "Идэвхтэй лиценз"
+                      : license.status === "trial"
+                        ? "3 хоногийн туршилт"
+                        : license.status === "revoked"
+                          ? "Цуцлагдсан"
+                          : "Хугацаа дууссан"}
+                  </span>
+                )}
+                {license?.is_lifetime && (
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-amber-500/15 text-amber-700">
+                    Хугацаагүй
+                  </span>
+                )}
+              </div>
+              <p className="text-[11.5px] text-[#8E8E93] mt-0.5 leading-snug">
+                {license
+                  ? `${license.message_mn}${
+                      license.masked_key ? ` · Түлхүүр: ${license.masked_key}` : ""
+                    }${
+                      !license.is_lifetime && license.remaining_seconds !== null
+                        ? ` · ${formatRemainingMn(license.remaining_seconds)}`
+                        : ""
+                    }${license.customer_name ? ` · ${license.customer_name}` : ""}`
+                  : "Лицензийн төлөв шалгаж байна..."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={licBusy}
+              onClick={async () => {
+                setLicBusy(true);
+                setLicNote(null);
+                try {
+                  const dto = await bridge.refreshLicense();
+                  onLicenseUpdated?.(dto);
+                  setLicNote({ ok: dto.allowed, text: dto.message_mn });
+                } catch (e) {
+                  setLicNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+                } finally {
+                  setLicBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl text-[11.5px] font-semibold bg-white/80 text-[#111827] border border-[#111827]/[0.1] hover:bg-white disabled:opacity-50 transition"
+            >
+              Дахин шалгах
+            </button>
+            {license?.status === "active" && (
+              <button
+                type="button"
+                disabled={licBusy}
+                onClick={async () => {
+                  setLicBusy(true);
+                  setLicNote(null);
+                  try {
+                    const dto = await bridge.deactivateLicense();
+                    onLicenseUpdated?.(dto);
+                    setLicNote({ ok: true, text: "Энэ төхөөрөмжөөс лицензийг салгалаа." });
+                  } catch (e) {
+                    setLicNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+                  } finally {
+                    setLicBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl text-[11.5px] font-semibold bg-rose-500/10 text-rose-700 border border-rose-500/20 hover:bg-rose-500/15 disabled:opacity-50 transition"
+              >
+                Салгах
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="text"
+            value={licKeyInput}
+            onChange={(e) => setLicKeyInput(e.target.value.toUpperCase())}
+            placeholder="RAINY-XXXX-XXXX-XXXX"
+            className="flex-1 px-3 py-1.5 rounded-xl bg-white/90 border border-[#111827]/[0.12] text-[12px] font-mono tracking-wider text-[#111827] placeholder-[#8E8E93] focus:outline-none focus:ring-2 focus:ring-[#1764FF]/30"
+          />
+          <button
+            type="button"
+            disabled={licBusy || !licKeyInput.trim()}
+            onClick={async () => {
+              const clean = licKeyInput.trim().toUpperCase();
+              if (!clean) return;
+              setLicBusy(true);
+              setLicNote(null);
+              try {
+                const dto = await bridge.activateLicenseKey(clean);
+                onLicenseUpdated?.(dto);
+                setLicKeyInput("");
+                setLicNote({ ok: true, text: "Лиценз амжилттай идэвхжлээ!" });
+              } catch (e) {
+                setLicNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+              } finally {
+                setLicBusy(false);
+              }
+            }}
+            className="px-4 py-1.5 rounded-xl bg-[#1764FF] text-white text-[12px] font-semibold hover:bg-[#1252D6] disabled:opacity-50 transition"
+          >
+            {licBusy ? "Шалгаж байна..." : "Идэвхжүүлэх"}
+          </button>
+        </div>
+
+        {licNote && (
+          <div
+            className={`text-[11.5px] px-3 py-1.5 rounded-xl border ${
+              licNote.ok
+                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-700"
+                : "bg-rose-500/10 border-rose-500/20 text-rose-700"
+            }`}
+          >
+            {licNote.text}
+          </div>
+        )}
+      </div>
+
       {/* Row 1: Offline Privacy Shield */}
       <div className="studio-surface rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">

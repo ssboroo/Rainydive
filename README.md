@@ -1,6 +1,6 @@
-# RAINYDIVE v2.3.0
+# RAINYDIVE v2.4.0
 
-[![Version](https://img.shields.io/badge/version-2.3.0-0f172a?style=flat-square)](https://github.com/ssboroo/Rainydive)
+[![Version](https://img.shields.io/badge/version-2.4.0-0f172a?style=flat-square)](https://github.com/ssboroo/Rainydive)
 [![License](https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square)](./LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0ea5e9?style=flat-square)](#windows-суулгагч-exe--msi-бүтээх-ба-release-гаргах)
 [![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019-16a34a?style=flat-square)](#архитектур-ба-хөгжүүлэлт)
@@ -11,7 +11,15 @@
 
 ---
 
-## Гол боломжууд (`v2.3.0`)
+
+## 3 хоногийн үнэгүй туршилт ба Лиценз (`v2.4.0`)
+
+- **3 хоногийн үнэгүй туршилт (72 цаг):** Анх асаахад компьютерын давтагдашгүй техник хангамжийн танигчаар (Windows `MachineGuid` SHA-256) Cloudflare Worker + D1 сервер дээр 72 цагийн туршилт автоматаар эхэлнэ.
+- **`RAINY-XXXX-XXXX-XXXX` лицензийн түлхүүр:** Туршилтын үед эсвэл хугацаа дууссаны дараа **«Лиценз оруулах»** хэсэгт түлхүүрээ оруулж идэвхжүүлнэ.
+- **Офлайн Ed25519 хамгаалалт:** Баталгаажсан лицензийн токен Windows DPAPI шифрлэлттэй хадгалагдаж, интернэтгүй үед ч 14 хоногийн офлайн хугацаанд хэвийн ажиллана (цаг ухраах хамгаалалттай).
+- **Лиценз авах болон дэмжлэг:** RAINY STUDIO — `business@rainy.studio` · `90220101`
+
+## Гол боломжууд (`v2.4.0`)
 
 | Чиглэл | Тайлбар |
 | :--- | :--- |
@@ -85,11 +93,11 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 
 ### GitHub Actions-аар автомат бүтээх (`.github/workflows/v2-release.yml`)
 
-- **Workflow Dispatch:** GitHub → **Actions** → **Rainydive v2 Windows Release** → **Run workflow** (`release_tag`, жнь: `v2.3.0`) сонгоход:
+- **Workflow Dispatch:** GitHub → **Actions** → **Rainydive v2 Windows Release** → **Run workflow** (`release_tag`, жнь: `v2.4.0`) сонгоход:
   1. `whisper.cpp b5907` Windows sidecar + `onnxruntime.dll` + `RAINY Хоолой` загваруудыг татаж шалгана.
   2. `Blgn94/whisper-small-mn-v3` загварыг `scripts/build-mongolian-whisper-ggml.py`-ээр GGML Q5_0 болгон хөрвүүлж багцална.
   3. Windows `.exe` (NSIS), `.msi` (WiX) суулгагчид болон `SHA256SUMS.txt` файлыг бүтээж artifact болгон хадгална.
-- **Tag Release:** `git tag v2.3.0 && git push origin v2.3.0` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
+- **Tag Release:** `git tag v2.4.0 && git push origin v2.4.0` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
 
 ---
 
@@ -99,4 +107,3 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 - **Брэнд:** RAINY STUDIO
 - **Имэйл:** business@rainy.studio
 - **Утас:** 90220101
-

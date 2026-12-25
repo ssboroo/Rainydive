@@ -362,3 +362,19 @@ export interface CatalogAppDto {
   macos_only_note: boolean;
 }
 
+export type LicenseAccessState = "trial" | "active" | "expired" | "revoked";
+
+export interface LicenseStatusDto {
+  status: LicenseAccessState;
+  allowed: boolean;
+  plan: string;
+  masked_key: string | null;
+  customer_name: string | null;
+  expires_at: number | null;
+  remaining_seconds: number | null;
+  is_lifetime: boolean;
+  offline_mode: boolean;
+  clock_tampered: boolean;
+  machine_id_short: string;
+  message_mn: string;
+}

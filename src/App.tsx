@@ -22,8 +22,10 @@ import type {
   CustomPhrase,
   ExpandedTab,
   JournalEntry,
+  LicenseStatusDto,
   WindowMode,
 } from "./lib/types";
+import { LicenseGate } from "./views/LicenseGate";
 import { AgentJournal } from "./views/AgentJournal";
 import { Personalization } from "./views/Personalization";
 import { SettingsPrivacy } from "./views/SettingsPrivacy";
@@ -64,6 +66,8 @@ export const App: React.FC = () => {
   const [phrases, setPhrases] = useState<CustomPhrase[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [lastResult, setLastResult] = useState<string | null>(null);
+  const [license, setLicense] = useState<LicenseStatusDto | null>(null);
+  const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !isOnboardingDone());
 
   useEffect(() => {
@@ -77,11 +81,18 @@ export const App: React.FC = () => {
       bridge.getSettings(),
       bridge.getPhrases(),
       bridge.getJournal(),
-    ]).then(([s, cfg, ph, jr]) => {
+      bridge.getLicenseStatus(),
+    ]).then(([s, cfg, ph, jr, lic]) => {
       setState(s);
       setSettings(cfg);
       setPhrases(ph);
       setJournal(jr);
+      setLicense(lic);
+    });
+
+    let unsubLicense: (() => void) | undefined;
+    void bridge.subscribeLicenseStatus((dto) => setLicense(dto)).then((u) => {
+      unsubLicense = u;
     });
 
     void bridge.subscribeState((snap) => setState(snap)).then((u) => {
@@ -120,6 +131,7 @@ export const App: React.FC = () => {
       unsubAudio?.();
       unsubWindow?.();
       unsubTranscript?.();
+      unsubLicense?.();
     };
   }, []);
 
@@ -190,6 +202,24 @@ export const App: React.FC = () => {
     );
   }
 
+  // License Gate when expired/revoked (except in settings view) or when user opens license modal
+  if (license && ((!license.allowed && windowMode !== "settings") || licenseModalOpen)) {
+    return (
+      <div
+        className={`h-screen w-screen flex items-center justify-center ${
+          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+        }`}
+      >
+        <LicenseGate
+          license={license}
+          canClose={license.allowed}
+          onClose={() => setLicenseModalOpen(false)}
+          onUpdated={(dto) => setLicense(dto)}
+        />
+      </div>
+    );
+  }
+
   // MODE 2: Default Main Compact Frosted Card (380x420)
   if (windowMode === "card") {
     return (
@@ -242,6 +272,8 @@ export const App: React.FC = () => {
             await bridge.resetEmergencyStop();
             await refreshAll();
           }}
+          license={license}
+          onOpenLicense={() => setLicenseModalOpen(true)}
           onboardingOpen={onboardingOpen}
           onOnboardingFinish={() => setOnboardingOpen(false)}
         />
@@ -375,6 +407,8 @@ export const App: React.FC = () => {
                 await bridge.clearApiKeys();
                 await refreshAll();
               }}
+              license={license}
+              onLicenseUpdated={(dto) => setLicense(dto)}
               onReopenOnboarding={() => {
                 resetOnboarding();
                 setOnboardingOpen(true);
@@ -426,6 +460,5 @@ export const App: React.FC = () => {
     </div>
   );
 };
-
 
 

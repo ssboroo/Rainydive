@@ -5,6 +5,7 @@ pub mod cloud;
 pub mod excel;
 pub mod intent;
 pub mod personal;
+pub mod license;
 pub mod secret;
 pub mod speech;
 pub mod telegram;
@@ -45,3 +46,8 @@ pub use chat::{
 };
 
 
+pub use license::{
+    LicenseAccessState, LicenseCache, LicenseManager, LicenseStatusDto, SignedLicensePayload,
+    DEFAULT_LICENSE_SERVER_URL, EMBEDDED_PUBLIC_KEY_HEX, EXPIRED_BLOCK_MESSAGE_MN,
+    TRIAL_DURATION_SECONDS,
+};

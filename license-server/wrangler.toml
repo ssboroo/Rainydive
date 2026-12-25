@@ -1,0 +1,8 @@
+name = "rainydive-license-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rainydive-licenses"
+database_id = "71b3296c-fe96-4f75-9080-aebb3c8cba42"

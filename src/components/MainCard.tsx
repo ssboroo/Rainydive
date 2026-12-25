@@ -14,7 +14,8 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { AppStateSnapshot, ChatMessage, GoalTaskState, VoiceState } from "../lib/types";
+import type { AppStateSnapshot, ChatMessage, GoalTaskState, LicenseStatusDto, VoiceState } from "../lib/types";
+import { formatRemainingMn } from "../views/LicenseGate";
 import { RainyLogo, RainyWordmark } from "./RainyLogo";
 import { Waveform } from "./Waveform";
 import { OnboardingOverlay } from "./OnboardingOverlay";
@@ -33,6 +34,8 @@ interface MainCardProps {
   onCancelApproval: () => Promise<void>;
   onEmergencyStop: () => Promise<void>;
   onResetStop: () => Promise<void>;
+  license?: LicenseStatusDto | null;
+  onOpenLicense?: () => void;
   onboardingOpen?: boolean;
   onOnboardingFinish?: () => void;
 }
@@ -54,6 +57,8 @@ export const MainCard: React.FC<MainCardProps> = ({
   onCancelApproval,
   onEmergencyStop,
   onResetStop,
+  license = null,
+  onOpenLicense,
   onboardingOpen = false,
   onOnboardingFinish,
 }) => {
@@ -219,6 +224,23 @@ export const MainCard: React.FC<MainCardProps> = ({
           </button>
         </div>
       </div>
+
+      {license && license.status === "trial" && (
+        <div className="mt-1.5 px-2.5 py-1 rounded-full bg-[#1764FF]/[0.08] border border-[#1764FF]/20 flex items-center justify-between text-[10.5px]">
+          <span className="text-[#111827] font-medium truncate">
+            Туршилт: {formatRemainingMn(license.remaining_seconds)}
+          </span>
+          {onOpenLicense && (
+            <button
+              type="button"
+              onClick={onOpenLicense}
+              className="ml-2 shrink-0 font-semibold text-[#1764FF] hover:underline"
+            >
+              Лиценз оруулах
+            </button>
+          )}
+        </div>
+      )}
 
       {chatMode ? (
         <div className="flex-1 my-2 flex flex-col min-h-[185px] max-h-[215px]">

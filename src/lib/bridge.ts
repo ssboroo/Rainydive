@@ -38,6 +38,7 @@ import type {
   TelegramStatus,
   SpeechEngineTest,
 } from "./types";
+import type { LicenseStatusDto } from "./types";
 
 declare global {
   interface Window {
@@ -1400,7 +1401,64 @@ export const bridge = {
     if (isTauriRuntime()) return tauriInvoke("clear_telegram_token");
     return this.getTelegramStatus();
   },
+
+  async getLicenseStatus(): Promise<LicenseStatusDto> {
+    if (isTauriRuntime()) return tauriInvoke("get_license_status");
+    return {
+      status: "trial",
+      allowed: true,
+      plan: "trial",
+      masked_key: null,
+      customer_name: null,
+      expires_at: Math.floor(Date.now() / 1000) + 72 * 3600,
+      remaining_seconds: 72 * 3600 - 120,
+      is_lifetime: false,
+      offline_mode: false,
+      clock_tampered: false,
+      machine_id_short: "preview0",
+      message_mn: "3 хоногийн үнэгүй туршилт идэвхтэй байна.",
+    };
+  },
+
+  async activateLicenseKey(key: string): Promise<LicenseStatusDto> {
+    if (isTauriRuntime()) return tauriInvoke("activate_license_key", { key });
+    const clean = key.trim().toUpperCase();
+    if (!/^RAINY-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(clean)) {
+      throw new Error("Лицензийн түлхүүрийн формат буруу байна (RAINY-XXXX-XXXX-XXXX).");
+    }
+    return {
+      status: "active",
+      allowed: true,
+      plan: "pro",
+      masked_key: `RAINY-****-****-${clean.slice(-4)}`,
+      customer_name: "RAINY STUDIO Preview",
+      expires_at: null,
+      remaining_seconds: null,
+      is_lifetime: true,
+      offline_mode: false,
+      clock_tampered: false,
+      machine_id_short: "preview0",
+      message_mn: "Хугацаагүй бүрэн лиценз идэвхтэй байна.",
+    };
+  },
+
+  async refreshLicense(): Promise<LicenseStatusDto> {
+    if (isTauriRuntime()) return tauriInvoke("refresh_license");
+    return this.getLicenseStatus();
+  },
+
+  async deactivateLicense(): Promise<LicenseStatusDto> {
+    if (isTauriRuntime()) return tauriInvoke("deactivate_license");
+    return this.getLicenseStatus();
+  },
+
+  async subscribeLicenseStatus(cb: (status: LicenseStatusDto) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<LicenseStatusDto>("rainydive://license-status", (e) => cb(e.payload));
+    }
+    return () => {};
+  },
   ...simAgent,
 };
-
 
