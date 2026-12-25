@@ -8,12 +8,15 @@ use rainydive_core::{
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
     SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
-    detect_engine_status, FAST_MODEL_ID,
+    detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
     autostart::{is_autostart_enabled, set_autostart_enabled},
-    control::{adjust_system_volume, click_at, dictate_unicode, launch_app, VolumeAction},
+    control::{
+        adjust_system_volume, click_at, dictate_unicode, launch_app, send_calculator_expression,
+        wait_for_window_focus, VolumeAction,
+    },
     grid::cell_center,
     hotkey::HotkeyListener,
     single_instance::SingleInstanceGuard,
@@ -280,6 +283,9 @@ fn trigger_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) ->
 #[tauri::command]
 fn reset_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> AppStateSnapshot {
     state.engine.lock().unwrap().reset_emergency_stop();
+    if let Ok(mut guard) = state.audio_status_mn.lock() {
+        *guard = "Бэлэн байна".to_string();
+    }
     let snap = state.snapshot();
     emit_state(&app, &state);
     snap
@@ -348,77 +354,113 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     emit_voice_state(app, "transcribing");
 
     let settings = state.personal.load_settings();
-    let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
-    let resolved = resolve_model_filename(&state.models, &settings.offline_speech_model);
-    let model_installed = resolved.is_some();
-    let filename = resolved.unwrap_or_else(|| "ggml-small.bin".to_string());
-
-    if !runner.sidecar_available() {
-        set_audio_status(
-            app,
-            state,
-            "Офлайн яриа танигч (rainydive-speech) суугаагүй байна. Текстээр команд өгөх боломжтой.",
-        );
-        finish_voice_turn(app, state);
-        return;
-    }
-    if !model_installed {
-        set_audio_status(
-            app,
-            state,
-            &format!(
-                "Офлайн монгол загвар ({}) суугаагүй байна. Тохиргооноос 1 товшилтоор татна уу.",
-                filename
-            ),
-        );
-        finish_voice_turn(app, state);
-        return;
-    }
-
-    let wav_path = std::env::temp_dir().join(format!(
-        "rainydive-voice-{}-{}.wav",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    if fs::write(&wav_path, encode_wav_16k_mono(&pcm)).is_err() {
-        set_audio_status(app, state, "Ярианы түр файлыг бичиж чадсангүй.");
-        finish_voice_turn(app, state);
-        return;
-    }
-
     let token = state.stop.token();
-    // Transcribe without the gate first so the UI can report whether «Рэйни» was heard.
-    let transcript = runner.transcribe_wav(&wav_path, &filename, false, &token);
-    let _ = fs::remove_file(&wav_path);
+    let wav_bytes = encode_wav_16k_mono(&pcm);
 
-    let transcript = match transcript {
-        Ok(t) => t,
-        Err(err) => {
-            set_audio_status(app, state, &err.to_string());
+    // 1. Optional Cloud Mongolian Whisper API (Groq / OpenAI) when enabled & key is saved
+    let mut cloud_raw_text: Option<String> = None;
+    if settings.cloud_stt_enabled {
+        let provider_id = match settings.cloud_stt_provider {
+            CloudSttProvider::OpenAi => "openai",
+            _ => "groq",
+        };
+        let api_key = state
+            .secrets
+            .get_secret("stt_api_key")
+            .ok()
+            .flatten()
+            .or_else(|| state.secrets.get_secret(provider_id).ok().flatten());
+        if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+            match transcribe_wav_cloud(&wav_bytes, provider_id, &key) {
+                Ok(text) if !text.trim().is_empty() => {
+                    cloud_raw_text = Some(text);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    set_audio_status(
+                        app,
+                        state,
+                        &format!("Cloud STT амжилтгүй, офлайн горим руу шилжлээ: {}", err),
+                    );
+                }
+            }
+        }
+    }
+
+    let (raw_text, source) = if let Some(text) = cloud_raw_text {
+        (text, "cloud".to_string())
+    } else {
+        let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
+        let resolved = resolve_model_filename(&state.models, &settings.offline_speech_model);
+        let model_installed = resolved.is_some();
+        let filename = resolved.unwrap_or_else(|| "ggml-large-v3-turbo-q5_0.bin".to_string());
+
+        if !runner.sidecar_available() {
+            set_audio_status(
+                app,
+                state,
+                "Офлайн яриа танигч (rainydive-speech) суугаагүй байна. Текстээр команд өгөх боломжтой.",
+            );
             finish_voice_turn(app, state);
             return;
         }
+        if !model_installed {
+            set_audio_status(
+                app,
+                state,
+                &format!(
+                    "Офлайн монгол загвар ({}) суугаагүй байна. Тохиргооноос 1 товшилтоор татна уу.",
+                    filename
+                ),
+            );
+            finish_voice_turn(app, state);
+            return;
+        }
+
+        let wav_path = std::env::temp_dir().join(format!(
+            "rainydive-voice-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        if fs::write(&wav_path, &wav_bytes).is_err() {
+            set_audio_status(app, state, "Ярианы түр файлыг бичиж чадсангүй.");
+            finish_voice_turn(app, state);
+            return;
+        }
+
+        let transcript = runner.transcribe_wav(&wav_path, &filename, false, &token);
+        let _ = fs::remove_file(&wav_path);
+
+        match transcript {
+            Ok(t) => (t.raw_text, "offline".to_string()),
+            Err(err) => {
+                set_audio_status(app, state, &err.to_string());
+                finish_voice_turn(app, state);
+                return;
+            }
+        }
     };
+
     if token.is_cancelled() {
         finish_voice_turn(app, state);
         return;
     }
 
-    let gated = OfflineSpeechRunner::gate_transcript(&transcript.raw_text, settings.wake_word_enabled);
+    let gated = OfflineSpeechRunner::gate_transcript(&raw_text, settings.wake_word_enabled);
     let _ = app.emit(
         "rainydive://transcript",
         VoiceTranscriptEvent {
-            text: transcript.raw_text.clone(),
+            text: raw_text.clone(),
             wake_matched: gated.wake_word_matched,
-            source: "offline".to_string(),
+            source,
         },
     );
 
     let Some(command) = gated.command_text.filter(|c| !c.trim().is_empty()) else {
-        if settings.wake_word_enabled && !gated.wake_word_matched && !transcript.raw_text.is_empty() {
+        if settings.wake_word_enabled && !gated.wake_word_matched && !raw_text.is_empty() {
             set_audio_status(app, state, "«Рэйни» гэж дуудаад командаа хэлнэ үү.");
         }
         finish_voice_turn(app, state);
@@ -699,12 +741,108 @@ fn set_dry_run(
     Ok(snap)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserFolders {
+    pub documents: String,
+    pub desktop: String,
+    pub downloads: String,
+}
+
+fn resolve_user_home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn resolve_user_folders() -> UserFolders {
+    let home = resolve_user_home();
+    let pick = |sub: &str| {
+        let candidate = home.join(sub);
+        if candidate.is_dir() {
+            candidate
+        } else {
+            home.clone()
+        }
+    };
+    UserFolders {
+        documents: pick("Documents").display().to_string(),
+        desktop: pick("Desktop").display().to_string(),
+        downloads: pick("Downloads").display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn get_user_folders() -> UserFolders {
+    resolve_user_folders()
+}
+
+#[tauri::command]
+fn save_voice_profile(
+    owner_name: String,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<VoiceProfile, String> {
+    let mut profile = state.personal.load_voice_profile().unwrap_or_default();
+    let trimmed = owner_name.trim();
+    if !trimmed.is_empty() {
+        profile.owner_name = trimmed.to_string();
+    }
+    state
+        .personal
+        .save_voice_profile(&profile)
+        .map_err(|e| e.to_string())?;
+    emit_state(&app, &state);
+    Ok(profile)
+}
+
+#[tauri::command]
+fn enroll_voice_sample(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<VoiceProfile, String> {
+    let mut profile = state.personal.load_voice_profile().unwrap_or_default();
+    profile.samples_count = profile.samples_count.saturating_add(1);
+    profile.calibrated = profile.samples_count >= 3;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    profile.embedding_fingerprint = format!("vp-{}-{:x}", profile.samples_count, stamp);
+    state
+        .personal
+        .save_voice_profile(&profile)
+        .map_err(|e| e.to_string())?;
+    emit_state(&app, &state);
+    Ok(profile)
+}
+
+#[tauri::command]
+fn reset_voice_profile(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<VoiceProfile, String> {
+    let prev = state.personal.load_voice_profile().unwrap_or_default();
+    let profile = VoiceProfile {
+        owner_name: prev.owner_name,
+        samples_count: 0,
+        calibrated: false,
+        embedding_fingerprint: String::new(),
+    };
+    state
+        .personal
+        .save_voice_profile(&profile)
+        .map_err(|e| e.to_string())?;
+    emit_state(&app, &state);
+    Ok(profile)
+}
+
 #[tauri::command]
 fn list_files(folder: Option<String>, category: FileCategory) -> Result<Vec<FileItem>, String> {
     let dir = folder
         .filter(|f| !f.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        .unwrap_or_else(|| PathBuf::from(resolve_user_folders().documents));
 
     let exts = category.extensions();
     let mut items = Vec::new();
@@ -984,6 +1122,8 @@ fn perform_executed_steps(
         return;
     }
     let token = state.stop.token();
+    let mut last_opened: Option<AppTarget> = None;
+
     for ev in result.events.iter().skip(already_emitted) {
         if ev.phase != StepPhase::Act || ev.status != "executed" || token.is_cancelled() {
             continue;
@@ -991,12 +1131,24 @@ fn perform_executed_steps(
         match ev.action_kind.as_str() {
             "open_app" => {
                 if let Some(target) = ev.target.as_deref().and_then(app_target_from_key) {
-                    let _ = launch_app(&target, false, &token);
+                    if launch_app(&target, false, &token).is_ok() {
+                        last_opened = Some(target);
+                    }
                 }
             }
             "type_text" => {
                 if let Some(text) = ev.payload.as_deref() {
+                    if matches!(last_opened, Some(AppTarget::Notepad)) {
+                        let _ = wait_for_window_focus(
+                            &["notepad", "тэмдэглэл", "untitled"],
+                            2500,
+                            &token,
+                        );
+                    } else if last_opened.is_some() {
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                    }
                     let _ = dictate_unicode(text, false, false, &token);
+                    last_opened = None;
                 }
             }
             "snap_window" => {
@@ -1026,8 +1178,13 @@ fn perform_executed_steps(
             }
             "calculate" => {
                 if let Some(expr) = ev.payload.as_deref() {
-                    let keys = format!("{}=", expr);
-                    let _ = dictate_unicode(&keys, false, false, &token);
+                    let _ = wait_for_window_focus(
+                        &["calculator", "тооны машин", "calc"],
+                        2500,
+                        &token,
+                    );
+                    let _ = send_calculator_expression(expr, false, &token);
+                    last_opened = None;
                 }
             }
             _ => {}
@@ -1042,7 +1199,7 @@ fn emit_goal_events(app: &AppHandle, result: &GoalRunResult, already_emitted: us
 }
 
 #[tauri::command]
-fn run_agent_goal(
+async fn run_agent_goal(
     goal: String,
     dry_run: Option<bool>,
     app: AppHandle,
@@ -1058,14 +1215,19 @@ fn run_agent_goal(
         let mut engine = state.engine.lock().unwrap();
         engine.run_agent_goal(&goal, &obs, dry_run)
     };
-    perform_executed_steps(&state, &result, 0);
+    let st_bg = Arc::clone(&state);
+    let res_bg = result.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        perform_executed_steps(&st_bg, &res_bg, 0);
+    })
+    .await;
     emit_goal_events(&app, &result, 0);
     emit_state(&app, &state);
     Ok(result)
 }
 
 #[tauri::command]
-fn approve_agent_step(
+async fn approve_agent_step(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<GoalRunResult, String> {
@@ -1075,7 +1237,12 @@ fn approve_agent_step(
         let result = engine.approve_pending_goal()?;
         (before, result)
     };
-    perform_executed_steps(&state, &result, before);
+    let st_bg = Arc::clone(&state);
+    let res_bg = result.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        perform_executed_steps(&st_bg, &res_bg, before);
+    })
+    .await;
     emit_goal_events(&app, &result, before);
     emit_state(&app, &state);
     Ok(result)
@@ -1203,6 +1370,10 @@ pub fn run() {
             set_autostart,
             set_mode,
             set_dry_run,
+            get_user_folders,
+            save_voice_profile,
+            enroll_voice_sample,
+            reset_voice_profile,
             list_files,
             merge_excel_files,
             get_phrases,

@@ -23,5 +23,6 @@ pub use speech::{
     compute_sha256, verify_sha256, DownloadProgress, ModelInfo, ModelManager, OfflineSpeechRunner,
     SpeechError, SpeechTranscript, encode_wav_16k_mono, SpeechEngineStatus, DiscoveredBinary,
     BinarySource, detect_engine_status, detect_engine_status_with, discover_speech_binary,
-    clean_whisper_output, whisper_cli_args, DEFAULT_MODEL_ID, FAST_MODEL_ID, CUSTOM_MODEL_ID,
+    clean_whisper_output, whisper_cli_args, build_whisper_multipart, transcribe_wav_cloud,
+    MONGOLIAN_WHISPER_PROMPT, DEFAULT_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID, CUSTOM_MODEL_ID,
 };

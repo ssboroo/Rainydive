@@ -3,6 +3,8 @@ import {
   Activity,
   Grid3X3,
   Minimize2,
+  Minus,
+  X,
   OctagonAlert,
   RotateCcw,
   Settings2,
@@ -248,17 +250,20 @@ export const App: React.FC = () => {
   return (
     <div
       className={`h-screen w-screen flex items-center justify-center ${
-        inTauri ? "rainy-canvas" : "rainy-canvas p-6"
+        inTauri ? "bg-transparent" : "rainy-canvas p-6"
       }`}
     >
       <div
         className={`frosted-card flex flex-col overflow-hidden ${
-          inTauri ? "w-full h-full rounded-none" : "w-full max-w-[960px] h-[640px] rounded-[24px]"
+          inTauri ? "w-full h-full rounded-[20px]" : "w-full max-w-[960px] h-[640px] rounded-[24px]"
         }`}
       >
-        {/* Minimal Light Frosted Header */}
-        <header className="h-16 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-[#111827]/[0.07] bg-white/55">
-          <div className="flex items-center gap-2.5 shrink-0">
+        {/* Minimal Light Frosted Header (draggable) */}
+        <header
+          data-tauri-drag-region
+          className="h-16 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-[#111827]/[0.07] bg-white/55 select-none cursor-grab active:cursor-grabbing"
+        >
+          <div data-tauri-drag-region className="flex items-center gap-2.5 shrink-0">
             <RainyLogo variant="blue-circle" size={28} />
             <div className="leading-tight">
               <RainyWordmark className="text-[14px] block" />
@@ -327,6 +332,25 @@ export const App: React.FC = () => {
               <Minimize2 className="w-3.5 h-3.5 text-[#1764FF]" />
               <span>Хумих</span>
             </button>
+
+            <div className="flex items-center gap-1 pl-1 border-l border-[#111827]/10">
+              <button
+                type="button"
+                onClick={() => void bridge.minimizeWindow()}
+                title="Цонхыг багасгах"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-[#111827] hover:bg-[#111827]/[0.06] transition"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void bridge.closeWindow()}
+                title="Хаах"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-rose-600 hover:bg-rose-500/10 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </header>
 

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   FileSpreadsheet,
   FileText,
@@ -7,9 +8,10 @@ import {
   Grid3X3,
   Image as ImageIcon,
   Layers,
+  RefreshCw,
 } from "lucide-react";
 import { bridge } from "../lib/bridge";
-import type { ExcelMergeSummary, FileCategory, FileItem } from "../lib/types";
+import type { ExcelMergeSummary, FileCategory, FileItem, UserFolders } from "../lib/types";
 
 interface ToolsWorkbenchProps {
   onRunCommand: (cmd: string) => Promise<void>;
@@ -36,27 +38,73 @@ const GRID_CELLS = [
 ];
 
 export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) => {
+  const [folders, setFolders] = useState<UserFolders | null>(null);
+  const [currentFolder, setCurrentFolder] = useState<string>("");
+  const [folderInput, setFolderInput] = useState<string>("");
   const [category, setCategory] = useState<FileCategory>("all");
   const [files, setFiles] = useState<FileItem[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<number | null>(5);
   const [mergeResult, setMergeResult] = useState<ExcelMergeSummary | null>(null);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
 
-  useEffect(() => {
-    void bridge.listFiles(null, category).then(setFiles);
-  }, [category]);
+  const loadFiles = useCallback(async (folder: string | null, cat: FileCategory) => {
+    setListError(null);
+    try {
+      const items = await bridge.listFiles(folder && folder.trim() ? folder.trim() : null, cat);
+      setFiles(items);
+    } catch (err) {
+      setFiles([]);
+      setListError(String(err));
+    }
+  }, []);
 
-  const excelFiles = files.filter((f) => ["xlsx", "xls", "csv"].includes(f.extension));
+  useEffect(() => {
+    void bridge.getUserFolders().then((f) => {
+      setFolders(f);
+      setCurrentFolder(f.documents);
+      setFolderInput(f.documents);
+      void loadFiles(f.documents, "all");
+    });
+  }, [loadFiles]);
+
+  useEffect(() => {
+    if (!currentFolder) return;
+    void loadFiles(currentFolder, category);
+  }, [currentFolder, category, loadFiles]);
+
+  const excelFiles = files.filter((f) => ["xlsx", "xls"].includes(f.extension.toLowerCase()));
+  const showMergeBar = category === "all" || category === "excel" || excelFiles.length > 0;
+  const canMerge = excelFiles.length >= 2 && !merging;
+
+  const handleOpenFolder = (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    setMergeResult(null);
+    setMergeError(null);
+    setCurrentFolder(trimmed);
+    setFolderInput(trimmed);
+  };
 
   const handleMerge = async () => {
+    if (excelFiles.length < 2) {
+      setMergeError("Энэ хавтсанд нэгтгэх .xlsx файл олдсонгүй (дор хаяж 2 Excel файл хэрэгтэй).");
+      return;
+    }
     setMerging(true);
+    setMergeError(null);
+    setMergeResult(null);
     try {
-      const inputs =
-        excelFiles.length > 0
-          ? excelFiles.map((f) => f.path)
-          : ["2026_01_Борлуулалт.xlsx", "2026_02_Борлуулалт.xlsx", "2026_03_Борлуулалт.xlsx"];
-      const res = await bridge.mergeExcelFiles(inputs, "Нэгтгэсэн_тайлан_2026.xlsx");
-      setMergeResult(res);
+      const sep = currentFolder.includes("\\") ? "\\" : "/";
+      const base = currentFolder.replace(/[\\/]+$/, "");
+      const outPath = `${base}${sep}Нэгтгэсэн_тайлан_2026.xlsx`;
+      const inputs = excelFiles.map((f) => f.path);
+      const summary = await bridge.mergeExcelFiles(inputs, outPath);
+      setMergeResult(summary);
+      await loadFiles(currentFolder, category);
+    } catch (err) {
+      setMergeError(`Excel нэгтгэхэд алдаа гарлаа: ${String(err)}`);
     } finally {
       setMerging(false);
     }
@@ -65,94 +113,182 @@ export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Excel Merge & File Filter */}
-        <div className="lg:col-span-7 studio-surface rounded-2xl p-5 space-y-4">
+        {/* File Filter + Real Excel Merger */}
+        <div className="lg:col-span-7 studio-surface rounded-2xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <FolderOpen className="w-4 h-4 text-[#1764FF]" />
-              <h2 className="text-sm font-semibold text-[#111827]">Файл шүүлтүүр & Excel нэгтгэл</h2>
+              <h2 className="text-sm font-semibold text-[#111827]">Файл шүүлтүүр ба Excel нэгтгэл</h2>
             </div>
-            <div className="flex items-center gap-1">
-              {CATEGORIES.map((c) => (
-                <button
-                  type="button"
-                  key={c.id}
-                  onClick={() => setCategory(c.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
-                    category === c.id
-                      ? "bg-[#1764FF] text-white"
-                      : "bg-[#F5F7FA] text-[#8E8E93] hover:text-[#111827]"
-                  }`}
-                >
-                  {c.label}
-                </button>
-              ))}
-            </div>
+
+            {folders && (
+              <div className="flex items-center gap-1.5">
+                {[
+                  { label: "Documents", path: folders.documents },
+                  { label: "Desktop", path: folders.desktop },
+                  { label: "Downloads", path: folders.downloads },
+                ].map((chip) => {
+                  const active = currentFolder === chip.path;
+                  return (
+                    <button
+                      type="button"
+                      key={chip.label}
+                      onClick={() => handleOpenFolder(chip.path)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
+                        active
+                          ? "bg-[#1764FF] text-white"
+                          : "bg-[#F5F7FA] text-[#111827] hover:bg-[#111827]/10"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-            {files.map((f) => (
-              <div
-                key={f.path}
-                className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06]"
+          {/* Editable folder path bar */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleOpenFolder(folderInput);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              value={folderInput}
+              onChange={(e) => setFolderInput(e.target.value)}
+              placeholder="Хавтасны зам оруулах..."
+              className="flex-1 min-w-0 h-8 px-3 rounded-xl bg-white border border-[#111827]/10 text-[11.5px] font-mono text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            />
+            <button
+              type="submit"
+              className="h-8 px-3 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-[11.5px] font-medium text-[#111827] hover:border-[#1764FF]/40 flex items-center gap-1 transition shrink-0"
+            >
+              <RefreshCw className="w-3 h-3 text-[#1764FF]" />
+              <span>Шинэчлэх</span>
+            </button>
+          </form>
+
+          {/* Category filter pills */}
+          <div className="flex flex-wrap gap-1.5">
+            {CATEGORIES.map((c) => (
+              <button
+                type="button"
+                key={c.id}
+                onClick={() => setCategory(c.id)}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                  category === c.id
+                    ? "bg-[#1764FF] text-white shadow-sm"
+                    : "bg-[#F5F7FA] text-[#8E8E93] hover:text-[#111827]"
+                }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {f.extension === "xlsx" ? (
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : f.extension === "png" || f.extension === "jpg" ? (
-                    <ImageIcon className="w-4 h-4 text-violet-600 shrink-0" />
-                  ) : (
-                    <FileText className="w-4 h-4 text-[#1764FF] shrink-0" />
-                  )}
-                  <span className="text-xs font-medium text-[#111827] truncate">{f.name}</span>
-                </div>
-                <span className="text-[11px] font-mono text-[#8E8E93] shrink-0">
-                  {(f.size_bytes / 1024).toFixed(1)} KB
-                </span>
-              </div>
+                {c.label}
+              </button>
             ))}
           </div>
 
-          <div className="pt-2 border-t border-[#111827]/[0.07] flex items-center justify-between gap-3">
-            <p className="text-[11px] text-[#8E8E93]">
-              Ижил гарчигтай Excel хүснэгтүүдийг шинэ файл руу аюулгүй нэгтгэнэ.
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleMerge()}
-              disabled={merging}
-              className="shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#1764FF] text-white hover:bg-[#1252D6] transition shadow-sm"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{merging ? "Нэгтгэж байна..." : "Excel нэгтгэх"}</span>
-            </button>
+          {listError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{listError}</span>
+            </div>
+          )}
+
+          {/* File list */}
+          <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-1">
+            {files.length === 0 && !listError && (
+              <div className="text-center py-6 text-xs text-[#8E8E93]">
+                Энэ хавтсанд тохирох файл олдсонгүй.
+              </div>
+            )}
+            {files.map((f) => {
+              const ext = f.extension.toLowerCase();
+              const isExcel = ["xlsx", "xls", "csv"].includes(ext);
+              const isImg = ["png", "jpg", "jpeg", "webp"].includes(ext);
+              return (
+                <div
+                  key={f.path}
+                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.05] text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isExcel ? (
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : isImg ? (
+                      <ImageIcon className="w-4 h-4 text-[#1764FF] shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 text-[#8E8E93] shrink-0" />
+                    )}
+                    <span className="truncate font-medium text-[#111827]">{f.name}</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#8E8E93] shrink-0 ml-2">
+                    {Math.max(1, Math.round(f.size_bytes / 1024))} KB
+                  </span>
+                </div>
+              );
+            })}
           </div>
 
-          {mergeResult && (
-            <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-[#111827]">
-                <div className="font-semibold">
-                  {mergeResult.files_merged} файл · {mergeResult.total_rows} мөр амжилттай нэгтгэлээ
+          {/* Excel merge action bar */}
+          {showMergeBar && (
+            <div className="pt-2 border-t border-[#111827]/[0.06] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11.5px] text-[#8E8E93]">
+                  {excelFiles.length >= 2 ? (
+                    <span>
+                      <strong className="text-[#111827]">{excelFiles.length}</strong> ширхэг Excel файл нэгтгэхэд бэлэн
+                    </span>
+                  ) : (
+                    <span>
+                      Энэ хавтсанд нэгтгэх .xlsx файл олдсонгүй (дор хаяж 2 Excel файл хэрэгтэй)
+                    </span>
+                  )}
                 </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5 font-mono">
-                  {mergeResult.output_path}
-                </div>
+                <button
+                  type="button"
+                  disabled={!canMerge}
+                  onClick={() => void handleMerge()}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#1764FF] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-[#1252D6] disabled:opacity-45 disabled:cursor-not-allowed transition"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>{merging ? "Нэгтгэж байна..." : "Excel нэгтгэх"}</span>
+                </button>
               </div>
+
+              {mergeError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{mergeError}</span>
+                </div>
+              )}
+
+              {mergeResult && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <div>
+                    <div className="font-semibold">
+                      {mergeResult.files_merged} файл · {mergeResult.total_rows} мөр амжилттай нэгтгэлээ
+                    </div>
+                    <div className="text-[11px] font-mono opacity-80 break-all">
+                      {mergeResult.output_path}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Interactive 3x3 Voice Grid */}
-        <div className="lg:col-span-5 studio-surface rounded-2xl p-5 flex flex-col justify-between space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Grid3X3 className="w-4 h-4 text-[#1764FF]" />
-              <h2 className="text-sm font-semibold text-[#111827]">3×3 Дуут тор</h2>
-            </div>
-            <span className="text-[11px] text-[#8E8E93]">Тоо хэлж чиглүүлнэ (1–9)</span>
+        {/* 3x3 Voice Grid */}
+        <div className="lg:col-span-5 studio-surface rounded-2xl p-5 space-y-3.5">
+          <div className="flex items-center gap-2">
+            <Grid3X3 className="w-4 h-4 text-[#1764FF]" />
+            <h2 className="text-sm font-semibold text-[#111827]">3×3 Дуут тор (Voice Grid)</h2>
           </div>
-
+          <p className="text-xs text-[#8E8E93] leading-relaxed">
+            «Тор харуул → 5 дээр дар» гэж хэлээд хулгана хүрэлгүйгээр дэлгэцийн аль ч бүсэд нарийвчлан дарна.
+          </p>
           <div className="grid grid-cols-3 gap-2">
             {GRID_CELLS.map((cell) => {
               const active = selectedCell === cell.id;
@@ -162,26 +298,20 @@ export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) 
                   key={cell.id}
                   onClick={() => {
                     setSelectedCell(cell.id);
-                    void onRunCommand(`Дэлгэцийн тор ${cell.id}`);
+                    void onRunCommand(`Тор ${cell.id} дээр дар`);
                   }}
-                  className={`h-20 rounded-xl border flex flex-col items-center justify-center transition ${
+                  className={`h-16 rounded-xl border flex flex-col items-center justify-center transition ${
                     active
-                      ? "bg-[#1764FF] border-[#1764FF] text-white shadow-[0_8px_20px_-4px_rgba(23,100,255,0.45)]"
-                      : "bg-[#F5F7FA] border-[#111827]/[0.07] text-[#111827] hover:border-[#1764FF]/40"
+                      ? "bg-[#1764FF]/10 border-[#1764FF]/45 text-[#1764FF]"
+                      : "bg-[#F5F7FA] border-[#111827]/[0.07] text-[#111827] hover:border-[#1764FF]/35"
                   }`}
                 >
-                  <span className="text-lg font-bold font-mono">{cell.id}</span>
-                  <span className={`text-[10px] mt-0.5 ${active ? "text-white/85" : "text-[#8E8E93]"}`}>
-                    {cell.label}
-                  </span>
+                  <span className="text-base font-bold font-mono">{cell.id}</span>
+                  <span className="text-[10px] text-[#8E8E93]">{cell.label}</span>
                 </button>
               );
             })}
           </div>
-
-          <p className="text-[11px] text-[#8E8E93]">
-            Жишээ нь: «Рэйни, дэлгэцийн тор тав» гэхэд дэлгэцийн төв цэг рүү хулгана очиж дарна.
-          </p>
         </div>
       </div>
     </div>

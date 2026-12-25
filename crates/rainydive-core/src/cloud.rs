@@ -38,6 +38,11 @@ pub struct CloudSttStatus {
 
 pub fn describe_stt_provider(provider: &CloudSttProvider) -> CloudSttStatus {
     match provider {
+        CloudSttProvider::Groq => CloudSttStatus {
+            provider: CloudSttProvider::Groq,
+            experimental: false,
+            note_mn: "Хурдан cloud танилт — Groq Whisper Large-v3 Turbo (монгол хэл өндөр нарийвчлалтай).".into(),
+        },
         CloudSttProvider::Gemini => CloudSttStatus {
             provider: CloudSttProvider::Gemini,
             experimental: false,

@@ -4,7 +4,10 @@
 
 @layer base {
   html,
-  body {
+  body,
+  #root {
+    background: transparent !important;
+    overflow: hidden;
     font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
     color: #111827;
   }

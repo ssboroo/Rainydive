@@ -272,7 +272,17 @@ fn ensure_icons() {
     let dir = Path::new("icons");
     fs::create_dir_all(dir).expect("failed to create src-tauri/icons");
     println!("cargo:rerun-if-changed=build.rs");
-    for name in ["32x32.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.ico"] {
+    for name in [
+        "32x32.png",
+        "128x128.png",
+        "128x128@2x.png",
+        "icon.png",
+        "icon.ico",
+        "nsis-sidebar.bmp",
+        "nsis-header.bmp",
+        "wix-dialog.bmp",
+        "wix-banner.bmp",
+    ] {
         println!("cargo:rerun-if-changed=icons/{name}");
     }
 
@@ -288,7 +298,188 @@ fn ensure_icons() {
     write_if_changed(&dir.join("icon.png"), &png256);
     let ico = encode_ico(&[(16, png16), (32, png32), (48, png48), (256, png256)]);
     write_if_changed(&dir.join("icon.ico"), &ico);
+
+    // RAINY STUDIO branded Windows installer artwork (24-bit uncompressed BMP)
+    write_if_changed(&dir.join("nsis-sidebar.bmp"), &render_sidebar_bmp(164, 314, 164));
+    write_if_changed(&dir.join("nsis-header.bmp"), &render_header_bmp(150, 57));
+    write_if_changed(&dir.join("wix-dialog.bmp"), &render_sidebar_bmp(493, 312, 164));
+    write_if_changed(&dir.join("wix-banner.bmp"), &render_header_bmp(493, 58));
 }
+
+/// Blend foreground RGBA over opaque RGB background.
+fn blend_over(bg: [u8; 3], fg: Rgba) -> [u8; 3] {
+    let a = fg[3] as f32 / 255.0;
+    let inv = 1.0 - a;
+    [
+        (fg[0] as f32 * a + bg[0] as f32 * inv).round() as u8,
+        (fg[1] as f32 * a + bg[1] as f32 * inv).round() as u8,
+        (fg[2] as f32 * a + bg[2] as f32 * inv).round() as u8,
+    ]
+}
+
+/// Sample the RainyLogo emblem centered at (cx, cy) with given pixel diameter.
+fn sample_emblem(x: f32, y: f32, cx: f32, cy: f32, diameter: f32, drop: &[Pt], on_dark: bool) -> Rgba {
+    let scale = diameter / 36.0;
+    let lx = (x - cx) / scale + 18.0;
+    let ly = (y - cy) / scale + 18.0;
+    let dx = lx - 18.0;
+    let dy = ly - 18.0;
+    let r2 = dx * dx + dy * dy;
+    if r2 > 18.0 * 18.0 {
+        return [0, 0, 0, 0];
+    }
+    let circle_col = if on_dark { [23, 100, 255, 255] } else { BLUE };
+    let mut col = circle_col;
+    if in_polygon(lx, ly, drop) {
+        col = WHITE;
+        for (a, b) in BARS {
+            if dist_segment(lx, ly, a, b) <= BAR_HALF_WIDTH {
+                col = circle_col;
+                break;
+            }
+        }
+    }
+    col
+}
+
+/// Encode an uncompressed 24-bit Windows BMP (bottom-up DIB, 4-byte row padding).
+fn encode_bmp_24(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let row_stride = (width * 3).div_ceil(4) * 4;
+    let pixel_bytes = row_stride * height;
+    let file_size = 54 + pixel_bytes;
+    let mut out = Vec::with_capacity(file_size as usize);
+
+    // BITMAPFILEHEADER (14 bytes)
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes()); // positive = bottom-up
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&24u16.to_le_bytes()); // bpp
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&pixel_bytes.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes()); // 72 DPI
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+
+    let pad = (row_stride - width * 3) as usize;
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let idx = ((y * width + x) * 3) as usize;
+            out.push(rgb[idx + 2]); // B
+            out.push(rgb[idx + 1]); // G
+            out.push(rgb[idx]);     // R
+        }
+        out.resize(out.len() + pad, 0);
+    }
+    out
+}
+
+fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
+    ]
+}
+
+/// Render a sleek RAINY STUDIO sidebar (164x314) or left portion of WiX dialog (493x312).
+fn render_sidebar_bmp(width: u32, height: u32, panel_w: u32) -> Vec<u8> {
+    let drop = drop_polygon();
+    let mut rgb = vec![255u8; (width * height * 3) as usize];
+    let top_col = [23, 100, 255];   // #1764FF
+    let bot_col = [15, 23, 42];     // #0F172A (deep ink)
+    let cx = panel_w as f32 * 0.5;
+    let cy = height as f32 * 0.42;
+
+    for y in 0..height {
+        let ty = y as f32 / height as f32;
+        for x in 0..width {
+            let idx = ((y * width + x) * 3) as usize;
+            if x >= panel_w {
+                // Clean white WiX dialog text area with 1px subtle divider
+                let col = if x == panel_w { [226, 232, 240] } else { [255, 255, 255] };
+                rgb[idx..idx + 3].copy_from_slice(&col);
+                continue;
+            }
+            let mut col = lerp_rgb(top_col, bot_col, ty.powf(0.85));
+
+            // Subtle frosted ambient ring accents
+            let d1 = (((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() - 56.0).abs();
+            if d1 < 1.2 {
+                col = blend_over(col, [255, 255, 255, 36]);
+            }
+            let d2 = ((x as f32 - 22.0).powi(2) + (y as f32 - (height as f32 - 36.0)).powi(2)).sqrt();
+            if d2 < 52.0 {
+                let a = ((1.0 - d2 / 52.0) * 28.0) as u8;
+                col = blend_over(col, [56, 189, 248, a]);
+            }
+
+            // Crisp white halo badge behind centered RainyLogo
+            let dist_c = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            if dist_c <= 42.0 {
+                col = blend_over(col, [255, 255, 255, 240]);
+            }
+            let emblem = sample_emblem(x as f32 + 0.5, y as f32 + 0.5, cx, cy, 68.0, &drop, false);
+            if emblem[3] > 0 {
+                col = blend_over(col, emblem);
+            }
+
+            // Subtle horizontal accent bar near bottom
+            if y >= height - 28 && y <= height - 25 && x >= 36 && x <= panel_w - 36 {
+                col = blend_over(col, [96, 165, 250, 180]);
+            }
+
+            rgb[idx..idx + 3].copy_from_slice(&col);
+        }
+    }
+    encode_bmp_24(width, height, &rgb)
+}
+
+/// Render a clean RAINY STUDIO header/banner BMP (NSIS 150x57 or WiX 493x58).
+fn render_header_bmp(width: u32, height: u32) -> Vec<u8> {
+    let drop = drop_polygon();
+    let mut rgb = vec![0u8; (width * height * 3) as usize];
+    let bg_left = [245, 247, 250];  // #F5F7FA
+    let bg_right = [235, 242, 255]; // soft blue tint
+    let logo_d = (height as f32) * 0.72;
+    let cx = (width as f32) - (height as f32) * 0.62;
+    let cy = (height as f32) * 0.5;
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = ((y * width + x) * 3) as usize;
+            let tx = x as f32 / width as f32;
+            let mut col = lerp_rgb(bg_left, bg_right, tx);
+
+            // Left RAINY STUDIO #1764FF accent strip
+            if x < 5 {
+                col = [23, 100, 255];
+            }
+            // Crisp bottom hairline
+            if y == height - 1 {
+                col = [23, 100, 255];
+            } else if y == height - 2 {
+                col = [219, 234, 254];
+            }
+
+            let emblem = sample_emblem(x as f32 + 0.5, y as f32 + 0.5, cx, cy, logo_d, &drop, false);
+            if emblem[3] > 0 {
+                col = blend_over(col, emblem);
+            }
+            rgb[idx..idx + 3].copy_from_slice(&col);
+        }
+    }
+    encode_bmp_24(width, height, &rgb)
+}
+
 
 fn main() {
     ensure_icons();

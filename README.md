@@ -34,7 +34,7 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
 
 **GitHub Actions-аар Release гаргах:**
 
-- Tag үүсгэж push хийх: `git tag v2.0.0-alpha.1 && git push origin v2.0.0-alpha.1` — `v2-release` workflow нь Windows `.exe` болон `.msi` суулгагчийг бүтээж, `SHA256SUMS.txt`-ийн хамт GitHub Release-д нийтэлнэ.
+- Tag үүсгэж push хийх: `git tag v2.0.0 && git push origin v2.0.0` — `v2-release` workflow нь Windows `.exe` болон `.msi` суулгагчийг бүтээж, `SHA256SUMS.txt`-ийн хамт GitHub Release-д нийтэлнэ.
 - Эсвэл GitHub → Actions → **Rainydive v2 Windows Release** → **Run workflow** (`workflow_dispatch`) сонгоход суулгагчид Release үүсгэлгүйгээр workflow artifact болж хадгалагдана.
 
 ## Офлайн Whisper хөдөлгүүр (whisper.cpp sidecar)

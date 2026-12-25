@@ -94,8 +94,10 @@ pub fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<bool, SpeechE
     Ok(actual == expected)
 }
 
-/// Catalog id of the recommended multilingual Whisper model (ggml-small.bin).
-pub const DEFAULT_MODEL_ID: &str = "whisper-small-mn";
+/// Catalog id of the recommended high-accuracy Mongolian Whisper model (ggml-large-v3-turbo-q5_0.bin).
+pub const DEFAULT_MODEL_ID: &str = "whisper-large-v3-turbo-mn";
+/// Catalog id of the medium multilingual Whisper model (ggml-small.bin).
+pub const SMALL_MODEL_ID: &str = "whisper-small-mn";
 /// Catalog id of the lightweight fallback Whisper model (ggml-tiny.bin).
 pub const FAST_MODEL_ID: &str = "whisper-tiny-mn";
 /// Catalog id of the optional custom fine-tuned Mongolian model (rainy-mn.bin).
@@ -122,12 +124,21 @@ fn catalog_defs() -> Vec<CatalogDef> {
     vec![
         CatalogDef {
             id: DEFAULT_MODEL_ID,
-            name_mn: "Whisper Small · Монгол (Зөвлөмж)",
+            name_mn: "Whisper Large-v3 Turbo · Монгол (Зөвлөмж)",
+            filename: "ggml-large-v3-turbo-q5_0.bin",
+            expected_sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+            experimental: false,
+            note_mn: "Өндөр нарийвчлалтай Whisper Large-v3 Turbo (Q5_0) · ~574 MB · монгол яриаг хамгийн сайн танина",
+        },
+        CatalogDef {
+            id: SMALL_MODEL_ID,
+            name_mn: "Whisper Small · Дунд",
             filename: "ggml-small.bin",
             expected_sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
             download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
             experimental: false,
-            note_mn: "Олон хэлт Whisper Small · ~488 MB · монгол яриаг найдвартай танина",
+            note_mn: "Дунд хэмжээний Whisper Small · ~488 MB · тэнцвэртэй хурд",
         },
         CatalogDef {
             id: FAST_MODEL_ID,
@@ -230,7 +241,7 @@ impl ModelManager {
                 return Some(m.clone());
             }
         }
-        for id in [CUSTOM_MODEL_ID, DEFAULT_MODEL_ID, FAST_MODEL_ID] {
+        for id in [CUSTOM_MODEL_ID, DEFAULT_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID] {
             if let Some(m) = models.iter().find(|m| m.id == id && m.installed) {
                 return Some(m.clone());
             }
@@ -509,6 +520,10 @@ pub fn default_threads() -> usize {
 }
 
 /// Build real whisper-cli arguments for Mongolian transcription.
+/// Default Mongolian command vocabulary prompt passed to whisper.cpp and Cloud Whisper APIs
+/// to boost recognition accuracy for Mongolian Cyrillic and Rainydive commands.
+pub const MONGOLIAN_WHISPER_PROMPT: &str = "Рэйни, тооны машин нээ, тэмдэглэл нээ, дуу чангал, дуу багасга, цонх зүүн наа, цонх баруун наа, файл хайх, сайн байна уу";
+
 pub fn whisper_cli_args(model_path: &Path, wav_path: &Path, threads: usize) -> Vec<OsString> {
     vec![
         OsString::from("-m"),
@@ -518,9 +533,91 @@ pub fn whisper_cli_args(model_path: &Path, wav_path: &Path, threads: usize) -> V
         OsString::from("-l"),
         OsString::from("mn"),
         OsString::from("--no-timestamps"),
+        OsString::from("--best-of"),
+        OsString::from("5"),
+        OsString::from("--prompt"),
+        OsString::from(MONGOLIAN_WHISPER_PROMPT),
         OsString::from("-t"),
         OsString::from(threads.clamp(1, 8).to_string()),
     ]
+}
+
+/// Build a multipart/form-data payload for OpenAI-compatible Whisper transcription endpoints
+/// (Groq Whisper Large-v3 Turbo and OpenAI Whisper-1).
+pub fn build_whisper_multipart(wav_bytes: &[u8], model: &str, boundary: &str) -> Vec<u8> {
+    let mut body = Vec::with_capacity(wav_bytes.len() + 1024);
+    let push_field = |buf: &mut Vec<u8>, name: &str, value: &str| {
+        buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        buf.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    };
+    push_field(&mut body, "model", model);
+    push_field(&mut body, "language", "mn");
+    push_field(&mut body, "prompt", MONGOLIAN_WHISPER_PROMPT);
+    push_field(&mut body, "response_format", "json");
+
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n",
+    );
+    body.extend_from_slice(wav_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// Transcribe a 16kHz mono WAV recording via Cloud Whisper API (Groq or OpenAI).
+pub fn transcribe_wav_cloud(
+    wav_bytes: &[u8],
+    provider: &str,
+    api_key: &str,
+) -> Result<String, SpeechError> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err(SpeechError::ProcessFailed(
+            "Cloud STT API түлхүүр хоосон байна".into(),
+        ));
+    }
+    let (url, model) = match provider {
+        "openai" => ("https://api.openai.com/openai/v1/audio/transcriptions", "whisper-1"),
+        _ => (
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            "whisper-large-v3-turbo",
+        ),
+    };
+    // OpenAI endpoint is /v1/audio/transcriptions (no /openai prefix)
+    let url = if provider == "openai" {
+        "https://api.openai.com/v1/audio/transcriptions"
+    } else {
+        url
+    };
+    let boundary = format!("----RainydiveBoundary{}", uuid::Uuid::new_v4().simple());
+    let body = build_whisper_multipart(wav_bytes, model, &boundary);
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .into();
+
+    let mut resp = agent
+        .post(url)
+        .header("Authorization", &format!("Bearer {key}"))
+        .header("Content-Type", &content_type)
+        .send(body)
+        .map_err(|e| SpeechError::ProcessFailed(format!("Cloud STT хүсэлт амжилтгүй: {e}")))?;
+
+    let json: serde_json::Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| SpeechError::ProcessFailed(format!("Cloud STT хариу уншиж чадсангүй: {e}")))?;
+
+    let text = json
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(clean_whisper_output(&text))
 }
 
 fn is_timestamp_tag(inner: &str) -> bool {
@@ -962,10 +1059,13 @@ mod tests {
     fn builds_whisper_cli_arguments_for_mongolian() {
         let args = whisper_cli_args(Path::new("/m/ggml-small.bin"), Path::new("/tmp/a.wav"), 4);
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
-        assert_eq!(
-            args,
-            vec!["-m", "/m/ggml-small.bin", "-f", "/tmp/a.wav", "-l", "mn", "--no-timestamps", "-t", "4"]
-        );
+        assert!(args.windows(2).any(|w| w == ["-m", "/m/ggml-small.bin"]));
+        assert!(args.windows(2).any(|w| w == ["-f", "/tmp/a.wav"]));
+        assert!(args.windows(2).any(|w| w == ["-l", "mn"]));
+        assert!(args.contains(&"--no-timestamps".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--best-of", "5"]));
+        assert!(args.windows(2).any(|w| w == ["--prompt", MONGOLIAN_WHISPER_PROMPT]));
+        assert!(args.windows(2).any(|w| w == ["-t", "4"]));
         let joined = args.join(" ");
         assert!(joined.contains("-l mn"));
         assert!(joined.contains("--no-timestamps"));
@@ -1051,7 +1151,7 @@ mod tests {
         let none = detect_engine_status_with(&mgr, None, None);
         assert!(!none.ready);
         assert_eq!(none.binary_kind, "missing");
-        assert_eq!(none.active_model_id, "whisper-small-mn");
+        assert_eq!(none.active_model_id, "whisper-large-v3-turbo-mn");
         assert!(none.hint_mn.contains("олдсонгүй"));
 
         let missing_binary = detect_engine_status_with(&mgr, None, None);
@@ -1100,7 +1200,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let models = ModelManager::new(dir.path()).list_models();
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["whisper-small-mn", "whisper-tiny-mn", "rainy-mn-custom"]);
+        assert_eq!(ids, vec!["whisper-large-v3-turbo-mn", "whisper-small-mn", "whisper-tiny-mn", "rainy-mn-custom"]);
         for m in models.iter().filter(|m| m.id != "rainy-mn-custom") {
             assert_eq!(m.expected_sha256.len(), 64, "{}", m.id);
             assert!(m.expected_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
@@ -1167,5 +1267,17 @@ mod tests {
         let err = runner.transcribe_wav(&slow, "ggml-small.bin", false, &token2).unwrap_err();
         assert!(matches!(err, SpeechError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn builds_cloud_whisper_multipart_with_mongolian_language() {
+        let body = build_whisper_multipart(b"RIFFtest", "whisper-large-v3-turbo", "BOUND123");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("--BOUND123\r\n"));
+        assert!(text.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+        assert!(text.contains("name=\"language\"\r\n\r\nmn"));
+        assert!(text.contains("filename=\"speech.wav\""));
+        assert!(text.contains("RIFFtest"));
+        assert!(text.ends_with("--BOUND123--\r\n"));
     }
 }

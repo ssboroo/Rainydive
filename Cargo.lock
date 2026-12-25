@@ -2697,7 +2697,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rainydive-app"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "rainydive-core",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "rainydive-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "rainydive-windows"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "cpal",

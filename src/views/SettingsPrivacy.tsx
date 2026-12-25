@@ -36,8 +36,9 @@ interface SettingsPrivacyProps {
 }
 
 const PROVIDERS = [
-  { id: "gemini", label: "Google Gemini", hint: "AIza..." },
+  { id: "groq", label: "Groq Whisper (Монгол STT)", hint: "gsk_..." },
   { id: "openai", label: "OpenAI", hint: "sk-..." },
+  { id: "gemini", label: "Google Gemini", hint: "AIza..." },
   { id: "claude", label: "Anthropic Claude", hint: "sk-ant-..." },
 ];
 
@@ -524,7 +525,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
               <RainyLogo variant="blue-circle" size={28} />
               <div>
                 <div className="text-xs font-bold tracking-[0.06em] text-[#111827]">RAINY STUDIO</div>
-                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.0</div>
+                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.0.0 · Production</div>
               </div>
             </div>
             <div className="text-right space-y-0.5 text-[11px] text-[#111827]">

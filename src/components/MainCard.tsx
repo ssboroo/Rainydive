@@ -110,15 +110,15 @@ export const MainCard: React.FC<MainCardProps> = ({
     ? "Сонсож байна"
     : state.agent_state === "paused"
     ? "Түр зогссон"
-    : "Сонсож байна";
+    : "Бэлэн байна";
 
   const isOffline = state.mode === "offline";
 
   return (
     <div className="frosted-card w-[380px] min-h-[420px] rounded-[26px] p-5 flex flex-col justify-between relative overflow-hidden">
-      {/* Top Bar */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      {/* Top Bar (draggable frameless header) */}
+      <div data-tauri-drag-region className="flex items-center justify-between cursor-grab active:cursor-grabbing select-none">
+        <div data-tauri-drag-region className="flex items-center gap-2">
           <RainyLogo variant="blue-circle" size={26} />
           <RainyWordmark className="text-[13px]" />
           <button

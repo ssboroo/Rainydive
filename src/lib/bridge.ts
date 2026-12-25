@@ -8,6 +8,8 @@ import type {
   ExcelMergeSummary,
   FileCategory,
   FileItem,
+  UserFolders,
+  VoiceProfile,
   JournalEntry,
   ModelInfo,
   OperatingMode,
@@ -1117,6 +1119,63 @@ export const bridge = {
     };
     simState = { ...simState, wake_word_enabled: simVoicePrefs.wake_word_enabled };
     return { ...simVoicePrefs };
+  },
+
+  async getUserFolders(): Promise<UserFolders> {
+    if (isTauriRuntime()) return tauriInvoke("get_user_folders");
+    return { documents: "C:\\Users\\Demo\\Documents", desktop: "C:\\Users\\Demo\\Desktop", downloads: "C:\\Users\\Demo\\Downloads" };
+  },
+
+  async saveVoiceProfile(ownerName: string): Promise<VoiceProfile> {
+    if (isTauriRuntime()) return tauriInvoke("save_voice_profile", { ownerName });
+    simState = {
+      ...simState,
+      voice_profile: { ...simState.voice_profile, owner_name: ownerName.trim() || simState.voice_profile.owner_name },
+    };
+    return { ...simState.voice_profile };
+  },
+
+  async enrollVoiceSample(): Promise<VoiceProfile> {
+    if (isTauriRuntime()) return tauriInvoke("enroll_voice_sample");
+    const nextCount = simState.voice_profile.samples_count + 1;
+    simState = {
+      ...simState,
+      voice_profile: {
+        ...simState.voice_profile,
+        samples_count: nextCount,
+        calibrated: nextCount >= 3,
+        embedding_fingerprint: "sim-vp-" + nextCount,
+      },
+    };
+    return { ...simState.voice_profile };
+  },
+
+  async resetVoiceProfile(): Promise<VoiceProfile> {
+    if (isTauriRuntime()) return tauriInvoke("reset_voice_profile");
+    simState = {
+      ...simState,
+      voice_profile: {
+        ...simState.voice_profile,
+        samples_count: 0,
+        calibrated: false,
+        embedding_fingerprint: "",
+      },
+    };
+    return { ...simState.voice_profile };
+  },
+
+  async minimizeWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().minimize();
+    }
+  },
+
+  async closeWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().close();
+    }
   },
 
   async speakTest(): Promise<boolean> {

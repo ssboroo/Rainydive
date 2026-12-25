@@ -340,3 +340,189 @@ mod volume_tests {
         assert!(adjust_system_volume(VolumeAction::MuteToggle, &token).is_err());
     }
 }
+
+
+/// Poll the Win32 foreground window title until one of `title_hints` (case-insensitive)
+/// appears or `timeout_ms` elapses. Honors `CancelToken` on every 50ms tick.
+/// Once matched, waits a short settle pause (~300ms) so UWP/Win32 input controls initialize.
+pub fn wait_for_window_focus(title_hints: &[&str], timeout_ms: u64, token: &CancelToken) -> bool {
+    if token.is_cancelled() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::thread;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+
+        let hints: Vec<String> = title_hints.iter().map(|h| h.to_lowercase()).collect();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut buf = [0u16; 256];
+
+        while Instant::now() < deadline {
+            if token.is_cancelled() {
+                return false;
+            }
+            let matched = unsafe {
+                let hwnd = GetForegroundWindow();
+                if hwnd.is_null() {
+                    false
+                } else {
+                    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                    if len <= 0 {
+                        false
+                    } else {
+                        let title = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+                        hints.iter().any(|h| !h.is_empty() && title.contains(h))
+                    }
+                }
+            };
+            if matched {
+                for _ in 0..6 {
+                    if token.is_cancelled() {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title_hints, timeout_ms);
+        !token.is_cancelled()
+    }
+}
+
+/// Map a calculator expression character to its Win32 virtual keycode (wVk).
+/// Windows 11 UWP Calculator ignores KEYEVENTF_UNICODE for operators and '=', so
+/// real virtual keycodes (VK_0..VK_9, VK_ADD, VK_SUBTRACT, VK_MULTIPLY, VK_DIVIDE,
+/// VK_DECIMAL, VK_RETURN) must be sent via SendInput.
+pub fn map_calc_char_to_vk(ch: char) -> Option<u16> {
+    match ch {
+        '0'..='9' => Some(0x30 + (ch as u16 - '0' as u16)),
+        '+' => Some(0x6B),
+        '-' | '−' => Some(0x6D),
+        '*' | 'x' | 'X' | '×' => Some(0x6A),
+        '/' | '÷' => Some(0x6F),
+        '.' | ',' => Some(0x6E),
+        '=' | '\n' | '\r' => Some(0x0D),
+        _ => None,
+    }
+}
+
+/// Send a mathematical expression to Windows Calculator using real Win32 virtual keycodes
+/// (wVk) with a ~30ms inter-key delay so Windows 11 UWP Calculator reliably evaluates it.
+pub fn send_calculator_expression(
+    expr: &str,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    let mut vks: Vec<u16> = expr.chars().filter_map(map_calc_char_to_vk).collect();
+    if vks.is_empty() {
+        return Err(ControlError::InputFailed(
+            "Тооцооллын илэрхийлэл хоосон байна".into(),
+        ));
+    }
+    if *vks.last().unwrap_or(&0) != 0x0D {
+        vks.push(0x0D);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "send_calculator_expression".into(),
+            dry_run: true,
+            detail_mn: format!("[Dry-Run] Тооны машинд «{}» бодох байсан", expr.trim()),
+        });
+    }
+
+    #[cfg(windows)]
+    {
+        use std::thread;
+        use std::time::Duration;
+
+        send_virtual_key(0x1B)?;
+        thread::sleep(Duration::from_millis(35));
+
+        for vk in &vks {
+            if token.is_cancelled() {
+                return Err(ControlError::Cancelled);
+            }
+            send_virtual_key(*vk)?;
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    Ok(ControlOutcome {
+        action: "send_calculator_expression".into(),
+        dry_run: false,
+        detail_mn: format!("Тооны машинд «{}» бодлоо", expr.trim()),
+    })
+}
+
+#[cfg(windows)]
+fn send_virtual_key(vk: u16) -> Result<(), ControlError> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP,
+    };
+
+    unsafe {
+        let mut down: INPUT = zeroed();
+        down.r#type = INPUT_KEYBOARD;
+        down.Anonymous.ki.wVk = vk;
+
+        let mut up: INPUT = zeroed();
+        up.r#type = INPUT_KEYBOARD;
+        up.Anonymous.ki.wVk = vk;
+        up.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+
+        let inputs = [down, up];
+        let sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        if sent != 2 {
+            return Err(ControlError::InputFailed(
+                "SendInput virtual key incomplete".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod calculator_vk_tests {
+    use super::*;
+    use rainydive_core::EmergencyStop;
+
+    #[test]
+    fn maps_calculator_expression_to_win32_virtual_keys() {
+        let vks: Vec<u16> = "25+75=".chars().filter_map(map_calc_char_to_vk).collect();
+        assert_eq!(vks, vec![0x32, 0x35, 0x6B, 0x37, 0x35, 0x0D]);
+        assert_eq!(map_calc_char_to_vk('×'), Some(0x6A));
+        assert_eq!(map_calc_char_to_vk('÷'), Some(0x6F));
+        assert_eq!(map_calc_char_to_vk('−'), Some(0x6D));
+        assert_eq!(map_calc_char_to_vk(','), Some(0x6E));
+        assert_eq!(map_calc_char_to_vk(' '), None);
+    }
+
+    #[test]
+    fn calculator_expression_respects_cancel_and_dry_run() {
+        let stop = EmergencyStop::new();
+        let token = stop.token();
+        let dry = send_calculator_expression("25+75", true, &token).unwrap();
+        assert!(dry.dry_run);
+        assert!(dry.detail_mn.contains("25+75"));
+        assert!(wait_for_window_focus(&["calculator", "тооны машин"], 100, &token));
+
+        stop.trigger();
+        assert!(matches!(
+            send_calculator_expression("25+75", false, &token),
+            Err(ControlError::Cancelled)
+        ));
+        assert!(!wait_for_window_focus(&["calculator"], 100, &token));
+    }
+}

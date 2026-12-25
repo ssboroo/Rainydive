@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { AudioWaveform, Lock, Plus, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { AudioWaveform, CheckCircle2, Lock, Mic, Plus, RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
+import { bridge } from "../lib/bridge";
 import type { AppSettings, AppStateSnapshot, CustomPhrase } from "../lib/types";
 
 interface PersonalizationProps {
@@ -23,6 +24,19 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   const [trigger, setTrigger] = useState("");
   const [action, setAction] = useState("");
 
+  // Interactive "Миний хоолой" state
+  const [ownerName, setOwnerName] = useState(state.voice_profile.owner_name);
+  const [samplesCount, setSamplesCount] = useState(state.voice_profile.samples_count);
+  const [calibrated, setCalibrated] = useState(state.voice_profile.calibrated);
+  const [recordingSample, setRecordingSample] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOwnerName(state.voice_profile.owner_name);
+    setSamplesCount(state.voice_profile.samples_count);
+    setCalibrated(state.voice_profile.calibrated);
+  }, [state.voice_profile]);
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !trigger.trim() || !action.trim()) return;
@@ -37,6 +51,44 @@ export const Personalization: React.FC<PersonalizationProps> = ({
     setTrigger("");
     setAction("");
   };
+
+  const handleSaveOwner = async () => {
+    const trimmed = ownerName.trim();
+    if (!trimmed) return;
+    const updated = await bridge.saveVoiceProfile(trimmed);
+    setOwnerName(updated.owner_name);
+    setVoiceNote("Эзэмшигчийн нэр хадгалагдлаа");
+    setTimeout(() => setVoiceNote(null), 2500);
+  };
+
+  const handleRecordSample = async () => {
+    if (recordingSample) return;
+    setRecordingSample(true);
+    setVoiceNote("«Рэйни, сайн байна уу» гэж тод хэлнэ үү... (2 сек)");
+    await new Promise((r) => setTimeout(r, 1800));
+    try {
+      const updated = await bridge.enrollVoiceSample();
+      setSamplesCount(updated.samples_count);
+      setCalibrated(updated.calibrated);
+      setVoiceNote(
+        updated.calibrated
+          ? "Таны хоолойн профайл бүрэн баталгаажлаа!"
+          : `Дээж #${updated.samples_count} амжилттай бүртгэгдлээ (нийт 3 дээж хэрэгтэй)`
+      );
+    } finally {
+      setRecordingSample(false);
+    }
+  };
+
+  const handleResetVoice = async () => {
+    const updated = await bridge.resetVoiceProfile();
+    setSamplesCount(updated.samples_count);
+    setCalibrated(updated.calibrated);
+    setVoiceNote("Хоолойн дээжүүдийг цэвэрлэлээ");
+    setTimeout(() => setVoiceNote(null), 2500);
+  };
+
+  const progressPct = Math.min(100, Math.round((samplesCount / 3) * 100));
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
@@ -94,7 +146,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                   type="button"
                   onClick={() => void onDeletePhrase(p.id)}
                   title="Устгах"
-                  className="p-1.5 rounded-lg text-[#8E8E93] hover:text-rose-600 hover:bg-rose-500/10 transition"
+                  className="p-1.5 rounded-lg text-[#8E8E93] hover:text-rose-600 hover:bg-rose-500/10 transition shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -103,7 +155,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
           </div>
         </div>
 
-        {/* Voice Profile & Offline Speech Model */}
+        {/* Right Column: Interactive Voiceprint + Offline Speech Engine */}
         <div className="lg:col-span-5 space-y-4">
           <div className="studio-surface rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
@@ -111,34 +163,90 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                 <AudioWaveform className="w-4 h-4 text-[#1764FF]" />
                 <h2 className="text-sm font-semibold text-[#111827]">Миний хоолой</h2>
               </div>
-              <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 border border-emerald-500/25">
-                <Lock className="w-2.5 h-2.5" />
-                DPAPI шифрлэгдсэн
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 text-[10.5px] font-medium">
+                <Lock className="w-3 h-3" />
+                <span>DPAPI</span>
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-3 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
-                <div className="text-[11px] text-[#8E8E93]">Эзэмшигч</div>
-                <div className="text-[#111827] font-semibold mt-0.5">{state.voice_profile.owner_name}</div>
+
+            <p className="text-[11.5px] text-[#8E8E93] leading-relaxed">
+              Өөрийн хоолойн 3 дээж бүртгэснээр өрөөнд өөр хүн «Рэйни» гэж дуудахад андуурч ажиллахаас сэргийлнэ.
+            </p>
+
+            {/* Owner name input + Save */}
+            <div className="flex items-center gap-1.5">
+              <input
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                placeholder="Эзэмшигчийн нэр"
+                className="flex-1 min-w-0 h-8 px-3 rounded-xl bg-white border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveOwner()}
+                className="h-8 px-3 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs font-medium text-[#111827] hover:border-[#1764FF]/40 flex items-center gap-1 transition shrink-0"
+              >
+                <Save className="w-3.5 h-3.5 text-[#1764FF]" />
+                <span>Хадгалах</span>
+              </button>
+            </div>
+
+            {/* Sample progress */}
+            <div className="px-3 py-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#8E8E93]">Бүртгэгдсэн дээж</span>
+                <span className="font-semibold text-[#111827] flex items-center gap-1">
+                  {calibrated && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                  {samplesCount} / 3 бичлэг
+                </span>
               </div>
-              <div className="p-3 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
-                <div className="text-[11px] text-[#8E8E93]">Хоолойн дээж</div>
-                <div className="text-[#1764FF] font-mono font-semibold mt-0.5">
-                  {state.voice_profile.samples_count} бичлэг
-                </div>
+              <div className="h-1.5 w-full rounded-full bg-[#111827]/10 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    calibrated ? "bg-emerald-500" : "bg-[#1764FF]"
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
               </div>
             </div>
-            <p className="text-[11px] text-[#8E8E93] leading-relaxed">
-              speaker.json нь Windows DPAPI (CryptProtectData)-аар шифрлэгдэж, зөвхөн таны компьютерт хадгалагдана.
-            </p>
+
+            {/* Action buttons */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={recordingSample}
+                onClick={() => void handleRecordSample()}
+                className="flex-1 h-9 px-3 rounded-xl bg-[#1764FF] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#1252D6] disabled:opacity-60 transition"
+              >
+                <Mic className={`w-3.5 h-3.5 ${recordingSample ? "animate-pulse" : ""}`} />
+                <span>{recordingSample ? "Бичиж байна..." : "Хоолойн дээж бичих"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={samplesCount === 0 || recordingSample}
+                onClick={() => void handleResetVoice()}
+                title="Хоолойн дээж цэвэрлэх"
+                className="h-9 px-3 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs font-medium text-[#8E8E93] hover:text-rose-600 hover:border-rose-500/30 disabled:opacity-40 flex items-center gap-1 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Цэвэрлэх</span>
+              </button>
+            </div>
+
+            {voiceNote && (
+              <div className="text-[11px] font-medium text-[#1764FF]">{voiceNote}</div>
+            )}
           </div>
 
           <div className="studio-surface rounded-2xl p-5 space-y-2.5">
-            <h2 className="text-sm font-semibold text-[#111827]">Офлайн яриа таних загвар</h2>
+            <h3 className="text-sm font-semibold text-[#111827]">Офлайн ярианы хөдөлгүүр</h3>
             <button
               type="button"
               onClick={() =>
-                void onSaveSettings({ ...settings, offline_speech_model: "whisper_mn" })
+                void onSaveSettings({
+                  ...settings,
+                  offline_speech_model: "whisper_mn",
+                })
               }
               className={`w-full p-3 rounded-xl text-left border transition ${
                 settings.offline_speech_model === "whisper_mn"
@@ -146,9 +254,9 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                   : "bg-[#F5F7FA]/80 border-[#111827]/[0.06] hover:border-[#111827]/15"
               }`}
             >
-              <div className="text-xs font-semibold text-[#111827]">Whisper MN (Үндсэн · Зөвлөмж)</div>
+              <div className="text-xs font-semibold text-[#111827]">Whisper Large-v3 Turbo MN (Үндсэн · Зөвлөмж)</div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Шууд горим болон офлайн монгол яриаг тогтвортой танина.
+                Монгол кирилл яриа болон командыг хамгийн өндөр нарийвчлалтай танина.
               </div>
             </button>
 
@@ -167,13 +275,13 @@ export const Personalization: React.FC<PersonalizationProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#111827]">Moonshine MN</span>
+                <span className="text-xs font-semibold text-[#111827]">Whisper Tiny · Хурдан</span>
                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700">
-                  Туршилтын
+                  Хөнгөн
                 </span>
               </div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Анхаар: Moonshine сонгоход шууд урсгал (live streaming) түр унтарна.
+                Сул компьютер дээр хурдан ажиллана, нарийвчлал бага зэрэг буурна.
               </div>
             </button>
           </div>

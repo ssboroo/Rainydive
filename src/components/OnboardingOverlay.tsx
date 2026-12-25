@@ -59,12 +59,12 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ state, onF
   }, []);
 
   // Verified default: multilingual Whisper Small (ggml-small.bin); Tiny is the quick option.
-  const small = models.find((m) => m.id === "whisper-small-mn") ?? models[0];
+  const small = models.find((m) => m.id === "whisper-large-v3-turbo-mn") ?? models[0];
   const tiny = models.find((m) => m.id === "whisper-tiny-mn");
   const installedModel =
     [small, tiny, ...models].find((m) => m?.installed && m.id !== "rainy-mn-custom") ??
     models.find((m) => m.installed);
-  const [choice, setChoice] = useState<"whisper-small-mn" | "whisper-tiny-mn">("whisper-small-mn");
+  const [choice, setChoice] = useState<"whisper-large-v3-turbo-mn" | "whisper-tiny-mn">("whisper-large-v3-turbo-mn");
   const whisper = installedModel ?? (choice === "whisper-tiny-mn" ? (tiny ?? small) : small);
 
   const download = async () => {
@@ -194,7 +194,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ state, onF
             {!installedModel && tiny && (
               <div className="w-full grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Загвар сонгох">
                 {([
-                  ["whisper-small-mn", "Small · Зөвлөмж"],
+                  ["whisper-large-v3-turbo-mn", "Small · Зөвлөмж"],
                   ["whisper-tiny-mn", "Tiny · Хурдан"],
                 ] as const).map(([id, label]) => (
                   <button

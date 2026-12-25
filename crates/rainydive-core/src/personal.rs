@@ -34,6 +34,7 @@ pub enum OfflineSpeechModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudSttProvider {
+    Groq,
     Gemini,
     OpenAi,
     /// Experimental: requires manual OAuth token refresh.
@@ -55,6 +56,8 @@ pub struct AppSettings {
     pub wake_word: String,
     pub dry_run_default: bool,
     pub offline_speech_model: OfflineSpeechModel,
+    #[serde(default)]
+    pub cloud_stt_enabled: bool,
     pub cloud_stt_provider: CloudSttProvider,
     pub cloud_llm_provider: CloudLlmProvider,
     pub step_budget: usize,
@@ -84,7 +87,8 @@ impl Default for AppSettings {
             wake_word: "Рэйни".to_string(),
             dry_run_default: false,
             offline_speech_model: OfflineSpeechModel::WhisperMn,
-            cloud_stt_provider: CloudSttProvider::Gemini,
+            cloud_stt_enabled: false,
+            cloud_stt_provider: CloudSttProvider::Groq,
             cloud_llm_provider: CloudLlmProvider::Gemini,
             step_budget: 12,
             emergency_hotkey: "Ctrl+Alt+Pause".to_string(),

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v2.0.0-alpha.1). Used only for artifact naming."
+        description: "Optional release tag (e.g. v2.0.0). Used only for artifact naming."
         required: false
         type: string
 

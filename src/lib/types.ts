@@ -13,7 +13,7 @@ export type AgentState =
 export type RiskLevel = "safe" | "needs_approval" | "blocked";
 
 export type OfflineSpeechModel = "whisper_mn" | "moonshine_mn_experimental";
-export type CloudSttProvider = "gemini" | "open_ai" | "chirp3_experimental";
+export type CloudSttProvider = "groq" | "gemini" | "open_ai" | "chirp3_experimental";
 export type CloudLlmProvider = "gemini" | "open_ai" | "claude";
 export type FileCategory = "all" | "excel" | "pdf" | "word" | "image";
 
@@ -120,6 +120,7 @@ export interface AppSettings {
   wake_word: string;
   dry_run_default: boolean;
   offline_speech_model: OfflineSpeechModel;
+  cloud_stt_enabled?: boolean;
   cloud_stt_provider: CloudSttProvider;
   cloud_llm_provider: CloudLlmProvider;
   step_budget: number;
@@ -159,6 +160,12 @@ export interface RouteResult {
   executed_offline: boolean;
   pending_approval: PendingApproval | null;
   journal_entry: JournalEntry;
+}
+
+export interface UserFolders {
+  documents: string;
+  desktop: string;
+  downloads: string;
 }
 
 export interface FileItem {
