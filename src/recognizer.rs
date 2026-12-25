@@ -12,8 +12,16 @@ impl Drop for Recognizer {
 }
 impl Recognizer {
     pub fn start() -> Result<Self> {
+        Self::open(&crate::personal::model())
+    }
+    pub fn open(id:&str)->Result<Self>{
         let exe=std::env::current_exe()?.with_file_name(if cfg!(windows){"rainydive-speech.exe"}else{"rainydive-speech"});
-        let mut cmd=Command::new(exe);
+        let mut cmd=if id=="native"{Command::new(exe)}else{
+            let dir=exe.with_file_name("local");
+            let mut c=Command::new(dir.join("python.exe"));
+            c.arg("-I").arg("-B").arg(dir.join(if id=="speaker.onnx"{"speaker.py"}else{"local.py"})).arg(id);
+            c
+        };
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);

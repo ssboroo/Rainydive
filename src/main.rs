@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod recognizer;
+mod personal;
+mod brand;
 mod voice;
 mod window;
 mod control;
@@ -86,7 +88,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 struct Dive {
     design: design::Design,
     input_only: bool, selected_device: String, devices: Vec<String>, last_audio: Option<Instant>, last_sound:Option<Instant>, peak:f32,
-    mic_test: bool, level: f32, device: String, transcript: String,
+    enrolling:bool, mic_test: bool, level: f32, device: String, transcript: String,
     grid: Option<grid::Grid>, grid_until: Option<Instant>,
     direct: bool, paused: bool,
     wake_only: bool, awake_until: Option<Instant>,
@@ -142,6 +144,12 @@ impl Dive {
         self.awake_until = None;
     }
 
+    fn restart_voice(&mut self,ctx:&Context,enroll:bool){
+        self.mic=None;
+        self.enrolling=enroll;
+        self.toggle_mic(ctx);
+    }
+
     fn toggle_mic(&mut self, ctx: &Context) {
         self.reset_prompt();
         self.paused = false;
@@ -154,10 +162,11 @@ impl Dive {
         self.pending = None;
         self.deadline = None;
         if self.mic.take().is_some() {
+            self.enrolling=false;
             self.mic_status = "Микрофон унтарсан".into();
         } else {
             self.mic_status = "Ачаалж байна…".into();
-            self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only));
+            self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only,self.enrolling));
         }
     }
 
@@ -247,10 +256,13 @@ impl Dive {
         }
         let input = if control == Speech::Repeat { self.previous.clone() } else { words };
         if input.is_empty() { return; }
+        let saved=personal::corrected(&input);
+        let learned=saved.is_some();
+        let input=saved.unwrap_or(input);
         self.input.clone_from(&input);
-        if dictation::payload(&input).is_none() { self.previous.clone_from(&input); } else { self.previous.clear(); }
+        if dictation::payload(&input).is_none() { if !learned {self.previous.clone_from(&input);}else{self.previous.clear();} } else { self.previous.clear(); }
         let dir = self.folder.clone().unwrap_or_else(directory);
-        let immediate = self.direct && handsfree::direct(&input);
+        let immediate = personal::model()!="moon" && !learned && self.direct && handsfree::direct(&input);
         self.run(ctx, move || {
             let (message, plan) = prepare(input, dir)?;
             match plan {
@@ -279,6 +291,11 @@ impl Dive {
             match mic.events.try_recv() {
                 Ok(VoiceEvent::Device(name)) => self.device = name,
                 Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
+                Ok(VoiceEvent::Enrolled(v))=>{
+                    self.message=if personal::save("speaker.json",&serde_json::to_vec(&v).unwrap()).is_ok(){"Хоолойг бүртгэлээ".into()}else{"Профайл хадгалагдсангүй".into()};
+                    self.restart_voice(ctx,false);
+                    break;
+                },
                 Ok(VoiceEvent::Late(text)) => {
                     self.transcript=text;
                     self.mic_status="Дахин хэлнэ үү".into();
@@ -287,7 +304,7 @@ impl Dive {
                 Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
                 Err(mpsc::TryRecvError::Empty) => break,
                 other => {
-                    self.design.error=true;
+                    self.enrolling=false; self.design.error=true;
                     self.mic_status = match other {
                         Ok(VoiceEvent::Error(e)) => e,
                         _ => "Микрофон зогслоо.".into(),

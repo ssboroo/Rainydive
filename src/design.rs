@@ -18,19 +18,7 @@ pub struct Design {
 }
 
 pub fn icon() -> IconData {
-    let mut rgba = Vec::new();
-    for y in 0..64 {
-        for x in 0..64 {
-            let a = (x as f32 - 31.5).abs();
-            let b = (y as f32 - 31.5).abs();
-            let inside = (a-17.).max(0.).hypot((b-17.).max(0.)) <= 15.;
-            let wave = [(-14.,6.),(0.,16.),(14.,6.)].iter().any(|&(dx,h)| {
-                let t = y as f32-32.;
-                (x as f32-32.-dx+t*0.24).hypot((t.abs()-h).max(0.)) <= 3.6
-            });
-            rgba.extend_from_slice(if !inside { &[0,0,0,0] } else if wave { &[255,255,255,255] } else { &[23,70,255,255] });
-        }
-    }
+    let rgba=crate::brand::pixels();
     IconData { rgba, width:64, height:64 }
 }
 
@@ -320,13 +308,89 @@ impl Dive {
                 ui.set_width(ui.available_width());
                 if self.design.page!=0 && self.design.page!=4 {
                     ui.add_space(12.);
+                    if self.design.page==5 {
+                        egui::Frame::new().fill(card).corner_radius(20).inner_margin(24).show(ui,|ui|{
+                            ui.set_width((ui.available_width()-8.).max(200.));
+                            ui.vertical_centered(|ui|{
+                                let (_,r)=ui.allocate_space(vec2(72.,72.));
+                                ui.painter().rect_filled(r,18,BLUE);
+                                Self::symbol(ui,r.center(),2,Color32::WHITE);
+                                ui.add_space(10.);
+                                ui.label(RichText::new("Rainydive").strong().size(32.));
+                                ui.label(format!("Монгол дуут удирдлага  ·  {}",env!("CARGO_PKG_VERSION")));
+                                ui.add_space(22.);
+                                ui.label(RichText::new("RAINY STUDIO").color(accent).strong().size(18.));
+                                ui.hyperlink_to("business@rainy.studio","mailto:business@rainy.studio");
+                                ui.label("90220101");
+                                ui.add_space(16.);
+                                if ui.button("Тохиргоо руу буцах").clicked(){self.design.page=1;}
+                            });
+                        });
+                        return;
+                    }
                     if self.design.page==3 {
                         ui.heading("Үр дүн");
                         ui.label(&self.message);
                         return;
                     }
                     if self.design.page==1 {
-                        ui.heading("Тохиргоо");
+                        ui.horizontal(|ui|{
+                            ui.heading("Тохиргоо");
+                            if ui.button("Rainydive-ийн тухай").clicked(){self.design.page=5;}
+                        });
+                        ui.add_space(8.);
+                        egui::Frame::new().fill(card).corner_radius(16).inner_margin(15).show(ui,|ui|{
+                            ui.set_width((ui.available_width()-4.).max(160.));
+                            ui.strong("Монгол яриа  ·  Офлайн");
+                            let chosen=crate::personal::model();
+                            ui.horizontal_wrapped(|ui|{
+                                for (id,label) in crate::personal::MODELS{
+                                    if crate::personal::available(id) && ui.selectable_label(chosen==id,label).clicked() && chosen!=id {
+                                        if crate::personal::save("model.txt",id.as_bytes()).is_ok(){
+                                            self.restart_voice(ctx,false);
+                                        }else{self.message="Тохиргоо хадгалагдсангүй".into();}
+                                    }
+                                }
+                            });
+                            ui.add_space(10.);
+                            ui.strong("Миний хоолой");
+                            let path=crate::personal::file("speaker.json");
+                            if path.exists(){
+                                ui.label("Зөвхөн бүртгэлтэй хоолойг сонсоно. Энэ нь нэвтрэх хамгаалалт биш.");
+                                if ui.button("Хоолойн профайл устгах").clicked() && std::fs::remove_file(path).is_ok(){self.restart_voice(ctx,false);}
+                            }else if crate::personal::available("speaker.onnx") && !self.input_only{
+                                ui.label("Гурван өөр өгүүлбэрийг тус бүр 3–5 секунд хэлнэ. Зөвхөн хоолойн тоон шинжийг энэ компьютерт хадгална.");
+                                if self.enrolling {
+                                    ui.colored_label(accent,&self.mic_status);
+                                    if ui.button("Бүртгэл цуцлах").clicked(){self.restart_voice(ctx,false);}
+                                }else if ui.button("Миний хоолойг бүртгэх").clicked(){self.restart_voice(ctx,true);}
+                            }else{ui.label("Хоолой ялгахын тулд бүрэн суулгагч ашиглана уу.");}
+                            ui.add_space(10.);
+                            let mut map=crate::personal::phrases();
+                            ui.strong(format!("Миний хэллэг  ·  {}",map.len()));
+                            ui.label("Сүүлд таньсан хэллэгтээ үйлдэл онооно. Тохирох бүрд баталгаа асууна.");
+                            if let Some(key)=crate::personal::key(&self.transcript){
+                                ui.label(format!("«{}»",key));
+                                ui.horizontal_wrapped(|ui|{
+                                    for target in crate::personal::TARGETS{
+                                        if ui.selectable_label(map.get(&key).is_some_and(|s|s==target),target).clicked(){
+                                            map.insert(key.clone(),target.into());
+                                            if crate::personal::save("phrases.json",&serde_json::to_vec(&map).unwrap()).is_err(){self.message="Хэллэг хадгалагдсангүй".into();}
+                                        }
+                                    }
+                                });
+                            }
+                            for (key,value) in &map{
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.label(format!("{key} → {value}"));
+                                    if ui.small_button("Мартах").clicked(){
+                                        let mut copy=map.clone();copy.remove(key);
+                                        let _=crate::personal::save("phrases.json",&serde_json::to_vec(&copy).unwrap());
+                                    }
+                                });
+                            }
+                        });
+
                         if !self.mic_test {
                             ui.horizontal(|ui|{
                                 if ui.button("Команд бичих").clicked(){self.design.page=4;self.focus=true;}

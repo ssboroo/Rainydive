@@ -3,7 +3,7 @@ use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Syn
 use crate::recognizer::Recognizer;
 use eframe::egui::Context;
 
-pub enum Event { Device(String), Status(&'static str), Words(String), Late(String), Error(String) }
+pub enum Event { Device(String), Status(&'static str), Words(String), Late(String), Enrolled(Vec<f32>), Error(String) }
 #[derive(Default)]
 pub struct Meter {
     pub record: AtomicBool,
@@ -36,7 +36,7 @@ impl Drop for Mic {
 }
 
 impl Mic {
-    pub fn start(ctx: Context, selected: String, input_only: bool) -> Self {
+    pub fn start(ctx: Context, selected: String, input_only: bool, enrolling:bool) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let meter=Arc::new(Meter::default());
@@ -44,7 +44,7 @@ impl Mic {
         let (send, events) = mpsc::channel();
         std::thread::spawn(move || {
             let emit = |event| { let _ = send.send(event); ctx.request_repaint(); };
-            if let Err(e) = listen(flag, &emit, selected, output, input_only) { emit(Event::Error(e.to_string())); }
+            if let Err(e) = listen(flag, &emit, selected, output, input_only,enrolling) { emit(Event::Error(e.to_string())); }
         });
         Self { events, stop, meter }
     }
@@ -165,7 +165,7 @@ impl Gate {
     }
 }
 
-fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:Arc<Meter>, input_only:bool) -> rainydive::Result<()> {
+fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:Arc<Meter>, input_only:bool,enrolling:bool) -> rainydive::Result<()> {
     let host=cpal::default_host();
     let device = if selected.is_empty() { host.default_input_device() }
         else { host.input_devices()?.find(|d| d.name().ok().as_ref()==Some(&selected)) }
@@ -204,10 +204,13 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
         .unwrap_or(std::env::current_exe()?.with_file_name("rainy-mn.bin"));
     if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
     emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
+    let mut profile=crate::personal::profile()?;
+    let mut speaker=if enrolling||profile.is_some(){Some(Recognizer::open("speaker.onnx")?)}else{None};
+    let mut vectors:Vec<Vec<f32>>=Vec::new();
     let mut engine=Recognizer::start()?;
     if stop.load(Ordering::Acquire) { return Ok(()); }
     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
-    emit(Event::Status("Сонсож байна"));
+    emit(Event::Status(if enrolling{"1/3 · Өгүүлбэр хэлнэ үү"}else{"Сонсож байна"}));
     while !stop.load(Ordering::Acquire) {
         if failed.load(Ordering::Acquire) { return Err("Микрофоны холболт тасарлаа.".into()); }
         let chunk = match rx.recv_timeout(Duration::from_millis(100)) {
@@ -244,6 +247,48 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                     if maximum > 0.0 && maximum < 0.4 {
                         let gain = (0.4 / maximum).min(8.0);
                         for x in &mut audio { *x *= gain; }
+                    }
+                    if let Some(check)=speaker.as_mut(){
+                        let energy=audio.chunks_exact(320).filter(|f|f.iter().map(|x|x*x).sum::<f32>()>0.004).count();
+                        if energy < (if enrolling {45}else{12}){
+                            emit(Event::Status("Арай урт хэлээрэй"));
+                            continue;
+                        }
+                        let v:Vec<f32>=serde_json::from_str(&check.decode(&audio)?)?;
+                        if !crate::personal::matches(&v,&v){return Err("Хоолой ялгах загвараа шалгана уу".into())}
+                        if enrolling{
+                            if vectors.iter().any(|u|!crate::personal::matches(u,&v)){
+                                emit(Event::Status("Дахин ижил хүн ярина уу"));
+                                continue;
+                            }
+                            vectors.push(v);
+                            if vectors.len()<3{
+                                emit(Event::Status(if vectors.len()==1{"2/3 · Өөр өгүүлбэр хэлнэ үү"}else{"3/3 · Сүүлийн өгүүлбэр"}));
+                            }else{
+                                let mut center=vectors[0].clone();
+                                for u in &vectors[1..]{for (a,b) in center.iter_mut().zip(u){*a+=b;}}
+                                let len=center.iter().map(|x|x*x).sum::<f32>().sqrt();
+                                for a in &mut center{*a/=len;}
+                                emit(Event::Enrolled(center));
+                                return Ok(())
+                            }
+                            continue;
+                        }
+                        if !crate::personal::matches(profile.as_ref().unwrap(),&v){
+                            emit(Event::Status("Хоолой таарсангүй"));
+                            continue;
+                        }
+                        // Conservative session-only adaptation. Never update from a borderline match.
+                        if energy>=55 {
+                            if let Some(ref mut center)=profile {
+                                let similarity=center.iter().zip(&v).map(|(a,b)|a*b).sum::<f32>();
+                                if similarity>0.78 {
+                                    for (a,b) in center.iter_mut().zip(&v){*a=0.97*(*a)+0.03*b;}
+                                    let len=center.iter().map(|x|x*x).sum::<f32>().sqrt();
+                                    for a in center{*a/=len;}
+                                }
+                            }
+                        }
                     }
                     emit(Event::Status("Яриа таньж байна…"));
                     let begin=std::time::Instant::now();

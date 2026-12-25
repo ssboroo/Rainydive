@@ -3,6 +3,68 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  engines:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Convert Moonshine MN and fetch the two Mongolian ONNX models
+        run: |
+          set -eu
+          mkdir moon
+          curl -fsSL --retry 3 https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/resolve/ff1ac5bca8ef11e90662b879aa923979e0bd277b/voxceleb_resnet34.onnx -o speaker.onnx
+          for file in config.json generation_config.json model.safetensors mn_bpe.model README.md; do
+            curl -fsSL --retry 3 "https://huggingface.co/orgilj/moonshine-mn/resolve/4faddc4f00965a6f2d39209e89db5394ccd3fa10/$file" -o moon/$file
+          done
+          python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.51.3 onnx==1.17.0 onnxruntime==1.22.1 numpy==1.26.4
+          python setup/export.py
+          rm moon/model.safetensors
+          echo 'orgilj/moonshine-mn 4faddc4 modified to ONNX int8 for Rainydive' >moon/NOTICE.txt
+          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o moon/LICENSE.txt
+          base=https://github.com/almas/mn-whisper-small/releases/download/v1.0
+          for size in base small; do
+            file=mn-whisper-$size-browser-q4q8.tar.gz
+            curl -fsSL --retry 3 "$base/$file" -o "$file"
+            tar xzf "$file"
+            test -s mn-whisper-$size/onnx/encoder_model_q4.onnx
+          done
+          curl -fsSL --retry 3 "$base/SHA256SUMS.txt" -o hashes
+          sha256sum -c --ignore-missing hashes
+          pip install soundfile sentencepiece
+          cp setup/local.py setup/speaker.py .
+          python setup/verify.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engines
+          path: |
+            moon/
+            speaker.onnx
+            mn-whisper-small/
+            mn-whisper-base/
+  runtime:
+    needs: engines
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: engines
+          path: local
+      - name: Check Windows models and voice embeddings
+        env:
+          PYTHONUTF8: '1'
+        run: ./setup/bundle.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: local/
   mongolian:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
     runs-on: ubuntu-latest
@@ -85,14 +147,47 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: hashFiles('Rainydive-Offline.zip') != ''
         with:
+          name: setup-inputs
+          path: |
+            dist/
+            target/Rainydive.ico
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('Rainydive-Offline.zip') != ''
+        with:
           name: beta-bundles
           path: |
             Rainydive-*.zip
             rainy-mn.bin
             SHA256SUMS.txt
             BETA.md
+  installer:
+    needs: [windows, runtime]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: local
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup-inputs
+      - uses: actions/download-artifact@v4
+        with:
+          name: beta-bundles
+      - name: Install and exercise all packaged speech engines
+        run: ./setup/install.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finished
+          path: |
+            Rainydive-*.zip
+            Rainydive-Setup-x64.exe
+            rainy-mn.bin
+            SHA256SUMS.txt
+            BETA.md
   publish:
-    needs: windows
+    needs: installer
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
     permissions:
       contents: write
@@ -100,10 +195,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: beta-bundles
+          name: finished
       - name: Publish Windows prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create v0.15.0-beta.2 Rainydive-Lite.zip Rainydive-Offline.zip rainy-mn.bin SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.15 Beta 2 · Windows x64" --notes-file BETA.md
+          gh release create v0.16.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip Rainydive-Setup-x64.exe rainy-mn.bin SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.16 Beta 1 · Windows x64" --notes-file BETA.md
