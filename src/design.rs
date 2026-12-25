@@ -1,13 +1,13 @@
 use super::*;
 
-pub fn base() -> Vec2 { vec2(730.,466.) }
+pub fn base() -> Vec2 { vec2(738.,468.) }
 const NIGHT: Color32 = Color32::from_rgb(11,19,43);
 const ICE: Color32 = Color32::from_rgb(245,248,255);
 const AQUA: Color32 = Color32::from_rgb(0,184,255);
 
 #[derive(Default)]
 pub struct Design {
-    pub compact: bool,
+    pub bold: bool, pub compact: bool,
     pub page: usize,
     pub levels: [f32; 15],
     pub history: Vec<String>,
@@ -105,28 +105,28 @@ impl Dive {
         }
         let accent=if ui.visuals().dark_mode {AQUA}else{BLUE};
         Self::symbol(ui,at(0.12),2,accent);
-        self.bars(ui,at(0.36),r.width()*0.73,r.height()*0.25,false);
-        let title:&str=if self.worker.is_some() {"Ажиллаж байна"}else if self.paused {"Түр зогссон"}else if self.mic.is_none() {"Микрофон унтарсан"}else if self.wake_only && self.awake_until.is_none() && self.mic_status=="Сонсож байна" {"«Рэйни» гэж дуудаарай"}else {&self.mic_status};
+        self.bars(ui,at(0.35),r.width()*0.73,r.height()*0.25,false);
+        let title:&str=if self.mic.is_none() && self.design.error {"Оролтоо шалгана уу"}else if self.worker.is_some() {"Ажиллаж байна"}else if self.paused {"Түр зогссон"}else if self.mic.is_none() {"Микрофон унтарсан"}else if self.wake_only && self.awake_until.is_none() && self.mic_status=="Сонсож байна" {"«Рэйни» гэж дуудаарай"}else {&self.mic_status};
         let count=title.chars().count().max(1) as f32;
-        let font=(r.width()/(count*0.63)).clamp(17.,(r.height().min(600.)*0.097).max(17.));
-        let pos=at(0.582);
-        for dx in [-0.6,0.6] {
-            ui.painter().text(pos+vec2(dx,0.),Align2::CENTER_CENTER,title,FontId::proportional(font),ink);
-        }
-        let phrase:&str=if self.transcript.is_empty(){if self.mic.is_none() {"Микрофон дээр дарна уу"}else{"«Тооны машинаа нээ» гэж хэлээрэй"}}else{self.transcript.as_str()};
+        let font=(r.width()/(count*0.63)).clamp(17.,(r.height().min(600.)*0.116).max(17.));
+        let pos=at(0.57);
+        let family=FontFamily::Name("Bold".into());
+        let family=if self.design.bold{family}else{FontFamily::Proportional};
+        ui.painter().text(pos,Align2::CENTER_CENTER,title,FontId::new(font,family),ink);
+        let phrase:&str=if self.mic.is_none() && self.design.error {&self.mic_status}else if self.transcript.is_empty(){if self.mic.is_none() {"Микрофон дээр дарна уу"}else{"«Тооны машинаа нээ» гэж хэлээрэй"}}else{self.transcript.as_str()};
         let shown=shorten(phrase,(r.width()/15.) as usize);
-        let line=ui.painter().text(at(0.725),Align2::CENTER_CENTER,shown,FontId::proportional((r.width()*0.04).min(29.)),if self.transcript.is_empty(){muted}else{ink});
+        let line=ui.painter().text(at(0.705),Align2::CENTER_CENTER,shown,FontId::proportional((r.width()*0.04).min(29.)),if self.transcript.is_empty(){muted}else{ink});
         if self.mic.is_some() && !self.paused {
             let caret=line.right_center()+vec2(7.,0.);
             ui.painter().line_segment([caret-vec2(0.,13.),caret+vec2(0.,13.)],Stroke::new(2.,accent));
         }
-        let mid=at(0.89);
+        let mid=at(0.895);
         let offset=(r.width()*0.19).min(146.);
         for (i,x) in [-offset,0.,offset].into_iter().enumerate(){
             let p=mid+vec2(x,0.);
             let hit=ui.interact(Rect::from_center_size(p,Vec2::splat(if i==1{76.}else{54.})),ui.id().with(("control",i)),Sense::click());
             if i==1 {
-                ui.painter().circle_filled(p,if hit.hovered(){40.}else{37.},BLUE);
+                ui.painter().circle_filled(p,if hit.hovered(){43.}else{40.},BLUE);
                 Self::symbol(ui,p,2,Color32::WHITE);
                 if self.mic.is_none(){ui.painter().line_segment([p-vec2(15.,15.),p+vec2(15.,15.)],Stroke::new(2.5,Color32::WHITE));}
             }else{
@@ -144,7 +144,7 @@ impl Dive {
         }
         if !self.message.is_empty() && self.worker.is_none(){
             let label=shorten(&self.message, (r.width()/8.) as usize);
-            let status=ui.painter().text(at(0.79),Align2::CENTER_CENTER,label,FontId::proportional(13.),muted);
+            let status=ui.painter().text(at(0.776),Align2::CENTER_CENTER,label,FontId::proportional(13.),muted);
             if ui.interact(status.expand(3.),ui.id().with("results"),Sense::click()).on_hover_text("Үр дүнг дэлгэх").clicked(){self.design.page=3;}
         }
     }
@@ -157,12 +157,12 @@ impl Dive {
             let k=n.unsigned_abs() as usize;
             let t=k as f32/(half+1) as f32;
             let value=if live{self.design.levels[k]}else{0.};
-            let scale=if self.worker.is_some(){0.55}else{0.07+0.93*value.sqrt()};
+            let scale=if self.worker.is_some(){0.55}else{0.11+0.89*value.sqrt()};
             let len=(height*(1.-t).powf(1.3)*scale).max(pitch*0.51);
             let x=center+vec2(pitch*n as f32,0.);
             let color=if !live {Color32::from_rgb(151,174,201)} else if small || ui.visuals().dark_mode {Color32::from_rgb(0,238,255)}else{Color32::from_rgb((t*t*170.) as u8,(75.+t*176.) as u8,255)};
             if small && live {ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch,len+5.)),6,color.gamma_multiply(0.13));}
-            ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch*0.52,len)),7,color);
+            ui.painter().rect_filled(Rect::from_center_size(x,vec2(pitch*0.63,len)),7,color);
         }
     }
 
@@ -270,7 +270,7 @@ impl Dive {
         } else {ui.label(&self.mic_status);}
     }
     pub fn render(&mut self,ctx:&Context) {
-        if self.pending.is_some() || self.design.error || (self.design.compact && self.message.contains("тодруулна")) {
+        if self.pending.is_some() || (self.design.compact && self.design.error) || (self.design.compact && self.message.contains("тодруулна")) {
             self.compact(ctx,false);
             if self.pending.is_some(){self.design.page=0;}
         }
@@ -282,9 +282,9 @@ impl Dive {
         let accent=if dark {AQUA} else {BLUE};
         let bg=if compact {Color32::from_rgb(15,32,66)}else if dark {NIGHT} else {ICE};
         if self.worker.is_some() || self.deadline.is_some() {ctx.request_repaint_after(Duration::from_millis(100));}
-        CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(if compact { 6 } else if self.design.page==0 && !self.mic_test && self.pending.is_none() && !self.design.error { 12 } else { 20 })).show(ctx,|ui|{
+        CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(if compact { 6 } else if self.design.page==0 && !self.mic_test && self.pending.is_none() { 12 } else { 20 })).show(ctx,|ui|{
             ui.visuals_mut().override_text_color=Some(ink);
-            if compact || (self.design.page==0 && !self.mic_test && self.pending.is_none() && !self.design.error) {
+            if compact || (self.design.page==0 && !self.mic_test && self.pending.is_none()) {
                 self.minimal(ui,ctx,ink,muted);
                 return;
             }

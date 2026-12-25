@@ -4,7 +4,7 @@ use whisper_rs::{FullParams,SamplingStrategy,WhisperContext,WhisperContextParame
 
 fn serve() -> rainydive::Result<()> {
     let path=std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-large-v3-turbo-q5_0.bin"));
+        .unwrap_or(std::env::current_exe()?.with_file_name("rainy-mn.bin"));
     let model=WhisperContext::new_with_params(&path,WhisperContextParameters::default())?;
     let mut state=model.create_state()?;
     let mut input=io::stdin().lock();
@@ -21,13 +21,12 @@ fn serve() -> rainydive::Result<()> {
         let fast=std::env::var_os("RAINY_FAST").as_deref()==Some(std::ffi::OsStr::new("1"));
         let mut p=FullParams::new(if fast {SamplingStrategy::Greedy{best_of:1}}
             else {SamplingStrategy::BeamSearch{beam_size:3,patience:-1.0}});
-        p.set_initial_prompt("Монгол хэлээр ярьж байна. Өнөөдөр компьютерын дэлгэц дээр өөр өөр цонх, файл, хавтас харагдана.");
         p.set_language(Some("mn"));
         p.set_translate(false);
         p.set_no_context(true);
-        // 50 encoder frames per second plus a one-second margin.
+        // Use the full trained context by default.
         let frames=(n.div_ceil(320)+50).next_multiple_of(32).clamp(160,640);
-        p.set_audio_ctx(frames as i32);
+        if fast {p.set_audio_ctx(frames as i32);}
         p.set_single_segment(true);
         p.set_no_timestamps(true);
         p.set_temperature_inc(0.);

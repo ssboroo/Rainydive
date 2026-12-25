@@ -3,7 +3,32 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  mongolian:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Rainydive beta'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Convert Mongolian speech weights
+        run: |
+          python -m pip install numpy safetensors
+          curl -fLsS --retry 3 https://huggingface.co/Blgn94/whisper-small-mn-v3/resolve/c428c628ae41d87711eb0b5486f063dc89f293e6/model.safetensors -o model.safetensors
+          curl -fLsS --retry 3 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin -o small.bin
+          python scripts/convert_mn.py
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp whisper
+          cmake -S whisper -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF
+          cmake --build build --target quantize -j 3
+          build/bin/quantize small.bin rainy-mn.bin q5_0
+          curl -fLsS --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o MODEL-LICENSE.txt
+          echo 'Blgn94/whisper-small-mn-v3 c428c62, converted to GGML Q5_0 by Rainydive. https://huggingface.co/Blgn94/whisper-small-mn-v3' > MODEL-NOTICE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mn-weights
+          path: |
+            rainy-mn.bin
+            MODEL-*.txt
   windows:
+    needs: mongolian
+    if: always() && (needs.mongolian.result == 'success' || needs.mongolian.result == 'skipped')
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -11,6 +36,16 @@ jobs:
       - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - run: cargo test
       - run: cargo build --locked --release
+      - uses: actions/download-artifact@v4
+        with:
+          name: mn-weights
+        if: needs.mongolian.result == 'success'
+      - name: Pin local model checksum
+        if: needs.mongolian.result == 'success'
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash rainy-mn.bin).Hash
+          (Get-Content Install-Voice.ps1 -Raw).Replace('MODEL_HASH', $hash) | Set-Content Install-Voice.ps1
       - name: Package and check the release executable
         shell: pwsh
         run: |
@@ -22,6 +57,7 @@ jobs:
           $answer = "PDF харуул" | .\dist\rainydive-cli.exe
           if ($LASTEXITCODE -ne 0 -or ($answer -join ' ') -notmatch 'Нийт 0 файл') { throw "CLI check failed $answer" }
           Invoke-WebRequest https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/LICENSE -OutFile dist/WHISPER-CPP-LICENSE.txt
+          if (Test-Path MODEL-NOTICE.txt) { Copy-Item MODEL-*.txt dist/ }
           Compress-Archive dist/* Rainydive-Lite.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -33,17 +69,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Invoke-WebRequest https://raw.githubusercontent.com/openai/whisper/main/LICENSE -OutFile dist/WHISPER-LICENSE.txt
+          Copy-Item rainy-mn.bin dist/
           & ./dist/Install-Voice.ps1
           $proc = Start-Process -FilePath ./dist/rainydive.exe -ArgumentList '--check-model' -PassThru -Wait
           if ($proc.ExitCode -ne 0) { throw "Whisper check failed: $($proc.ExitCode)" }
           Compress-Archive dist/* Rainydive-Offline.zip -CompressionLevel NoCompression
-          Get-FileHash Rainydive-*.zip | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-FileHash Rainydive-*.zip,rainy-mn.bin | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         if: hashFiles('Rainydive-Offline.zip') != ''
         with:
           name: beta-bundles
           path: |
             Rainydive-*.zip
+            rainy-mn.bin
             SHA256SUMS.txt
             BETA.md
   publish:
@@ -61,4 +99,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create v0.14.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.14 Beta 1 · Windows x64" --notes-file BETA.md
+          gh release create v0.15.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip rainy-mn.bin SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.15 Beta 1 · Windows x64" --notes-file BETA.md

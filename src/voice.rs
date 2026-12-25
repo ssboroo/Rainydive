@@ -121,19 +121,34 @@ fn capture<T: SizedSample + Copy + 'static>(dev: &cpal::Device, cfg: &cpal::Stre
 
 // Fixed 20 ms frames, 320 ms lookback, 700 ms trailing silence.
 #[derive(Default)]
-struct Gate { floor: f32, level: f32, audio: Vec<f32>, voiced: usize, quiet: usize }
+struct Gate { ambient: Vec<f32>, floor: f32, level: f32, audio: Vec<f32>, voiced: usize, quiet: usize }
 impl Gate {
     fn feed(&mut self, frame: &[f32]) -> Option<Vec<f32>> {
         let rms = (frame.iter().map(|x| x*x).sum::<f32>() / frame.len() as f32).sqrt();
+        // Detect continuous ambient input even when the initial trigger is stuck.
+        self.ambient.push(rms);
+        if self.ambient.len()>40 { self.ambient.remove(0); }
+        if self.ambient.len()==40 {
+            let mut levels=[0f32;40];
+            levels.copy_from_slice(&self.ambient);
+            levels.sort_unstable_by(f32::total_cmp);
+            if levels[5]>0.001 && levels[35]<levels[5]*1.65 {
+                self.floor=levels[20].min(0.06);
+                if self.voiced>0 && self.audio.len()<=40*320 {
+                    self.voiced=0;
+                    self.audio.clear();
+                }
+            }
+        }
         self.audio.extend_from_slice(frame);
         self.level = rms;
         if self.voiced == 0 {
-            self.floor += (rms.min(0.025) - self.floor) * 0.025;
+            self.floor += (rms.min(0.06) - self.floor) * 0.025;
         }
         let threshold = if self.voiced >= 3 {
-            (self.floor * 1.75).clamp(0.0016,0.032)
+            (self.floor * 1.75).clamp(0.0016,0.105)
         } else {
-            (self.floor * 2.8).clamp(0.0028,0.045)
+            (self.floor * 2.8).clamp(0.0028,0.14)
         };
         if rms > threshold { self.voiced += 1; self.quiet = 0; }
         else { self.quiet += 1; }
@@ -143,6 +158,7 @@ impl Gate {
         if (self.voiced > 0 && self.quiet >= 35) || self.audio.len() >= 160_000 {
             let old = std::mem::take(self);
             self.floor = old.floor;
+            self.ambient=old.ambient;
             if old.voiced >= 7 && old.quiet >= 35 { return Some(old.audio); }
         }
         None
@@ -185,7 +201,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
         return Ok(());
     }
     let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("ggml-large-v3-turbo-q5_0.bin"));
+        .unwrap_or(std::env::current_exe()?.with_file_name("rainy-mn.bin"));
     if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
     emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
     let mut engine=Recognizer::start()?;
@@ -372,4 +388,13 @@ fn input_conditioning(){
         for _ in 0..6000 {f.push(0.2);}
         assert!(f.read().abs()<0.0001);
     }
+}
+
+#[test]
+fn continuous_fan_then_speech_then_fan(){
+    let mut gate=Gate::default();
+    for _ in 0..130 {assert!(gate.feed(&[0.009;320]).is_none());}
+    for i in 0..22 {assert!(gate.feed(&[if i%2==0 {0.08}else{0.04};320]).is_none());}
+    for _ in 0..34 {assert!(gate.feed(&[0.009;320]).is_none());}
+    assert!(gate.feed(&[0.009;320]).is_some());
 }

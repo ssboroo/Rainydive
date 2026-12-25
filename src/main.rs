@@ -422,22 +422,31 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("Rainydive", options, Box::new(|cc| {
-        cc.egui_ctx.set_theme(ThemePreference::System);
+        cc.egui_ctx.set_theme(ThemePreference::Light);
+        let mut bold_loaded=false;
         if let Some(bytes) = std::env::var_os("SystemRoot")
             .and_then(|root| std::fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")).ok()) {
             let mut fonts = FontDefinitions::default();
+            if let Some(bold)=std::env::var_os("SystemRoot").and_then(|root|std::fs::read(PathBuf::from(root).join("Fonts/segoeuib.ttf")).ok()){
+                fonts.font_data.insert("Bold".into(),FontData::from_owned(bold).into());
+                bold_loaded=true;
+                let mut family=fonts.families[&FontFamily::Proportional].clone();
+                family.insert(0,"Bold".into());
+                fonts.families.insert(FontFamily::Name("Bold".into()),family);
+            }
             fonts.font_data.insert("Segoe".into(), FontData::from_owned(bytes).into());
             fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0,"Segoe".into());
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut app = Dive { focus:true, ..Default::default() };
+        app.design.bold=bold_loaded;
         app.input_only=std::env::args_os().any(|arg|arg=="--input-test");
         app.selected_device=voice::choice_file().and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
         app.devices=voice::devices();
         app.mic_test = app.input_only || std::env::args_os().any(|arg| arg == "--mic-test");
         app.direct = !app.mic_test && !std::env::args_os().any(|arg|arg=="--review" || arg=="--voice");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
-        if app.mic_test || app.wake_only || std::env::args_os().any(|arg| arg == "--voice" || arg=="--hands-free" || arg=="--compact") {
+        if !std::env::args_os().any(|arg|arg=="--no-mic") {
             app.toggle_mic(&cc.egui_ctx);
         }
         Ok(Box::new(app))
