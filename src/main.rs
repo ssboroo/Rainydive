@@ -6,6 +6,10 @@ mod cloud;
 mod voice;
 mod window;
 mod control;
+#[cfg(windows)] mod desktop;
+#[cfg(windows)] mod controls;
+#[cfg(windows)] mod front;
+#[cfg(windows)] mod launcher;
 #[cfg(windows)]
 mod opendive_input;
 mod dictation;
@@ -22,7 +26,7 @@ const BLUE: Color32 = Color32::from_rgb(23, 100, 255);
 const INK: Color32 = Color32::from_rgb(22, 33, 63);
 const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
-enum Plan { Control(control::Target), App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
+enum Plan { #[cfg(windows)] Desktop(Box<desktop::Job>), Control(control::Target), App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
 type Reply = (String, Option<Plan>);
 
 fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
@@ -68,6 +72,7 @@ fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
 
 fn execute(plan: Plan) -> rainydive::Result<Reply> {
     let (task, dir, files) = match plan {
+        #[cfg(windows)] Plan::Desktop(job)=>return job.resume(),
         Plan::Control(target) => return Ok((control::apply(target)?, None)),
         Plan::Window(target) => return Ok((window::apply(target)?, None)),
         Plan::App { task, dir, files } => (task, dir, files),
@@ -89,6 +94,8 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
+    agent:bool,
     design: design::Design,
     online:cloud::Settings,
     input_only: bool, selected_device: String, devices: Vec<String>, last_audio: Option<Instant>, last_sound:Option<Instant>, peak:f32,
@@ -155,6 +162,7 @@ impl Dive {
     }
 
     fn toggle_mic(&mut self, ctx: &Context) {
+        self.abort_agent();
         self.design.muted=false;
         self.reset_prompt();
         self.paused = false;
@@ -206,6 +214,7 @@ impl Dive {
             self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
             return;
         }
+        if control==Speech::Cancel {self.abort_agent();self.reset_prompt();self.message="Цуцаллаа.".into();return;}
         if self.worker.is_some() { self.message="Ажил дуусахад дахин хэлнэ үү.".into(); return; }
         if addressed && words.is_empty() {
             self.pending = None;
@@ -276,18 +285,31 @@ impl Dive {
         let saved=personal::corrected(&input);
         let learned=saved.is_some();
         let input=saved.unwrap_or(input);
-        self.input.clone_from(&input);
+        self.input.clear();
         if dictation::payload(&input).is_none() { if !learned {self.previous.clone_from(&input);}else{self.previous.clear();} } else { self.previous.clear(); }
+        self.dispatch(ctx,input,learned);
+    }
+    fn abort_agent(&self){self.stop.store(true,std::sync::atomic::Ordering::Release);}
+    fn dispatch(&mut self,ctx:&Context,input:String,learned:bool){
+        if self.worker.is_some() || self.pending.is_some(){return;}
         let dir = self.folder.clone().unwrap_or_else(directory);
         let online=self.online.clone();
-        let immediate = online.audio==0 && personal::model()!="moon" && !learned && self.direct && handsfree::direct(&input);
+        self.stop=Default::default();
+        let cancel=self.stop.clone();
+        let direct=self.direct && !learned;
+        let agent=self.agent && online.brain==2;
+        let immediate = direct && handsfree::direct(&input);
         self.run(ctx, move || {
             if online.brain!=0 && dictation::payload(&input).is_none() && control::parse(&input).is_none()
                 && window::parse(&input).is_none() && intent::parse(&input,false)==Task::Ask {
+                if voice::negative(&input){return Ok(("Цуцаллаа.".into(),None))}
+                #[cfg(windows)]
+                if agent{return desktop::start(input,online,cancel,direct);}
                 if let Some(command)=online.understand(&input)? {
                     return prepare(command.to_string(),dir);
                 }
             }
+            if cancel.load(std::sync::atomic::Ordering::Acquire){return Ok(("Цуцаллаа.".into(),None))}
             let (message, plan) = prepare(input, dir)?;
             match plan {
                 Some(p) if immediate => execute(p),
@@ -391,7 +413,7 @@ impl eframe::App for Dive {
             Err(mpsc::TryRecvError::Empty)=>None,
         }) {
             ((self.message, self.pending),self.design.error) = reply;
-            if self.design.remember && self.pending.is_none() && !self.design.error {
+            if !self.agent && self.design.remember && self.pending.is_none() && !self.design.error {
                 let title=self.message.lines().next().unwrap_or_default();
                 self.design.history.push(title.chars().take(90).collect());
                 if self.design.history.len()>20 { self.design.history.remove(0); }
@@ -401,7 +423,7 @@ impl eframe::App for Dive {
                 self.reset_prompt();
                 self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
             }
-            if self.pending.is_some() && self.mic.is_some() {
+            if self.pending.is_some() && (self.mic.is_some() || self.agent) {
                 self.deadline = Some(Instant::now() + Duration::from_secs(30));
                 ctx.request_repaint_after(Duration::from_secs(30));
             }
@@ -413,7 +435,8 @@ impl eframe::App for Dive {
             self.message = "Батлах хугацаа дууслаа. Командаа дахин хэлнэ үү.".into();
         }
         let idle = self.worker.is_none();
-        if idle && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.abort_agent();
             if self.design.escape.is_some_and(|t| t.elapsed()<Duration::from_millis(650)){
                 if self.mic.is_some(){ self.toggle_mic(ctx); }
                 self.design.muted=false;
@@ -497,7 +520,7 @@ fn main() -> eframe::Result<()> {
         app.selected_device=voice::choice_file().and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
         app.devices=voice::devices();
         app.mic_test = app.input_only || std::env::args_os().any(|arg| arg == "--mic-test");
-        app.direct = !app.mic_test && !std::env::args_os().any(|arg|arg=="--review" || arg=="--voice");
+        app.direct = !app.mic_test && !std::env::args_os().any(|arg|arg=="--review");
         app.wake_only = std::env::args_os().any(|arg| arg == "--wake");
         if app.mic_test && !std::env::args_os().any(|arg|arg=="--no-mic") {
             app.toggle_mic(&cc.egui_ctx);

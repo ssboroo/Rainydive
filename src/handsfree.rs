@@ -6,7 +6,7 @@ pub fn direct(text: &str) -> bool {
     if dictation::payload(text).is_some() { return false; }
     if let Some(action) = control::parse(text) {
         use control::Action::*;
-        return matches!(action, Move(..) | Wheel(_) | Key(9 | 37..=40));
+        return matches!(action, Move(..) | Wheel(_) | Key(9 | 33..=40));
     }
     if window::parse(text).is_some() { return true; }
     matches!(intent::parse(text, false),
@@ -27,7 +27,7 @@ pub fn mode(text: &str) -> Option<Mode> {
     }
 }
 
-pub const HELP: &str = "Дэлгэц хуваа · Тав · Энд дар · Буц\nШууд горимд • Тооны машинаа нээ · Цонхоо хураа · Доош гүйлгэ · Хулганаа баруун 100 · Таб дар\nБаталгаатай • Зүүн товч дар · Энтер дар · Бич, Сайн байна уу · Эксэль нэгтгэ\nТийм гүйцэтгэ · Цуцал · Түр зогс · Рэйни үргэлжлүүл · Сонсохоо боль";
+pub const HELP: &str = "Зорилгоо энгийн үгээр хэлэх эсвэл бичнэ үү.\n\nЖишээ\nChrome нээгээд шинэ таб гарга\nТатсан файлуудын хавтсыг нээ\nWord дээр Харагдац цэсийг сонго\n\nOpenDive горимд идэвхтэй цонхны товч, цэсийг алхам бүрд дахин уншина. Windows-д харагдахгүй хэсгийг дэлгэцийн тороор зааж болно.\n\nЗогсоох · Цуцал эсвэл Esc\nБатлах · Тийм гүйцэтгэ";
 
 #[test]
 fn direct_is_limited() {
