@@ -20,6 +20,8 @@ lto = true
 strip = true
 
 [target.'cfg(windows)'.dependencies]
+opendive-core = { git = "https://github.com/sourabhsinha396/opendive.git", rev = "b4bbcde1ea471039c50b90dae9d7d5d7d543be62" }
+opendive-platform = { git = "https://github.com/sourabhsinha396/opendive.git", rev = "b4bbcde1ea471039c50b90dae9d7d5d7d543be62" }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(windows)'.build-dependencies]

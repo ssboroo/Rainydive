@@ -15,7 +15,8 @@ pub struct Design {
     pub error: bool,
     pub started: Option<Instant>,
     size: Option<Vec2>,
-    draft:cloud::Settings, check:Option<Receiver<String>>,status:String,
+    configured:bool,draft:cloud::Settings,
+    ids:Vec<String>, fetching:Option<Receiver<std::result::Result<Vec<String>,String>>>, check:Option<Receiver<String>>,status:String,
     icon:Option<TextureHandle>,wide:bool, alias:String,
 }
 
@@ -71,6 +72,17 @@ impl Dive {
         ui.heading("Үүлэн AI");
         ui.add_space(6.);
         let draft=&mut self.design.draft;
+        if !self.design.configured {draft.audio=3;draft.brain=2;self.design.configured=true;}
+        if let Some(rx)=&self.design.fetching {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            if let Ok(result)=rx.try_recv(){
+                self.design.fetching=None;
+                match result{
+                    Ok(ids)=>{self.design.status=format!("{} загвар олдлоо",ids.len());self.design.ids=ids;}
+                    Err(e)=>self.design.status=e,
+                }
+            }
+        }
         ui.strong("Яриа таних");
         ui.horizontal_wrapped(|ui|{for(i,name) in cloud::AUDIO.iter().enumerate(){ui.selectable_value(&mut draft.audio,i,*name);}});
         ui.strong("Команд ойлгох");
@@ -79,6 +91,23 @@ impl Dive {
             if !draft.needs(i){continue}
             ui.separator();
             ui.strong(["Gemini","OpenAI","Claude","Google Cloud · EU"][i]);
+            if i==1{
+                ui.label("OpenAI API түлхүүр");
+                if ui.add(TextEdit::singleline(&mut draft.keys[1]).password(true).desired_width(f32::INFINITY)).changed(){
+                    self.design.ids.clear();self.design.fetching=None;self.design.status.clear();
+                }
+                if ui.add_enabled(!draft.keys[1].trim().is_empty()&&self.design.fetching.is_none(),Button::new("Бүх загварыг татах")).clicked(){
+                    let key=draft.keys[1].clone();
+                    let (tx,rx)=mpsc::channel();
+                    self.design.fetching=Some(rx);
+                    self.design.status="Жагсаалт татаж байна…".into();
+                    std::thread::spawn(move||{let _=tx.send(cloud::catalog(&key).map_err(|e|e.to_string()));});
+                }
+                ui.small("Зөвлөмжийг эхэнд харуулна. Бүх загвар тухайн үйлдлийг дэмжихгүй. ID-г гараар засаж болно.");
+                if draft.audio==3{picker(ui,"Монгол яриа · Transcriptions",&mut draft.stt,&self.design.ids,true);}
+                if draft.brain==2{picker(ui,"Команд · Responses",&mut draft.models[1],&self.design.ids,false);}
+                continue;
+            }
             ui.label(if i==3{"Төслийн ID"}else{"Загвар"});
             ui.add(TextEdit::singleline(if i==3{&mut draft.project}else{&mut draft.models[i]}).desired_width(f32::INFINITY));
             ui.label(if i==3{"OAuth 2.0 access token"}else{"API түлхүүр"});
@@ -103,7 +132,7 @@ impl Dive {
                 std::thread::spawn(move||{let _=tx.send(match cfg.check(){Ok(())=>"Холболт амжилттай".into(),Err(e)=>e.to_string()});});
             }
             if ui.add(action("Хэрэглэх")).clicked(){apply=true;}
-            if ui.button("Офлайн болгох").clicked(){*draft=Default::default();apply=true;}
+            if ui.button("Салгах").clicked(){*draft=Default::default();self.design.ids.clear();self.design.fetching=None;apply=true;}
         });
         if apply{
             match draft.validate(){
@@ -111,7 +140,8 @@ impl Dive {
                     self.online=draft.clone();
                     self.design.status="Сонголтыг идэвхжүүллээ".into();
                     self.design.check=None;
-                    if self.mic.is_some(){self.restart_voice(ctx,false);}
+                    if self.mic.is_some(){self.mic=None;self.enrolling=false;self.reset_prompt();}
+                    if self.online.audio!=0 {self.design.page=0;self.mic_status="F8 · Микрофон асаах".into();}
                 }
                 Err(e)=>self.design.status=e.to_string()
             }
@@ -125,7 +155,7 @@ impl Dive {
             ui.label(RichText::new("RAINYDIVE").strong().size(20.).color(ink));
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                 if !self.mic_test && !self.enrolling && ui.button("Хөвүүлэх").clicked(){self.compact(ctx,true);}
-                let name=if self.online.audio!=0{cloud::AUDIO[self.online.audio]}else if self.online.brain!=0{cloud::BRAIN[self.online.brain]}else{"Офлайн"};
+                let name=if self.online.audio!=0{cloud::AUDIO[self.online.audio]}else if self.online.brain!=0{cloud::BRAIN[self.online.brain]}else{"OpenAI тохируулах"};
                 if !self.enrolling && ui.selectable_label(self.online.active(),name).clicked()&&self.pending.is_none(){self.design.page=9;}
                 let (dot,_)=ui.allocate_exact_size(vec2(9.,10.),Sense::hover());
                 ui.painter().circle_filled(dot.center(),4.,if self.online.active(){BLUE}else{Color32::from_rgb(13,178,125)});
@@ -141,6 +171,9 @@ impl Dive {
         let at=|y:f32|pos2(c.x,r.top()+r.height()*y);
         if self.design.compact {
             let block=Rect::from_center_size(c,vec2(306.,64.));
+            let shell=block.expand(8.);
+            ui.painter().rect_filled(shell,40,Color32::from_rgb(18,19,26));
+            ui.painter().rect_stroke(shell,40,Stroke::new(1.,Color32::from_gray(72)),StrokeKind::Inside);
             let start=block.left();
             let drag=ui.interact(Rect::from_min_size(block.min,vec2(244.,64.)),ui.id().with("float"),Sense::click_and_drag());
             if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
@@ -162,8 +195,13 @@ impl Dive {
             return;
         }
         let accent=if ui.visuals().dark_mode {AQUA}else{BLUE};
-        Self::symbol(ui,at(0.12),2,accent);
-        self.bars(ui,at(0.35),r.width()*0.73,r.height()*0.25,false);
+        let capsule=Rect::from_center_size(at(0.30),vec2(r.width().min(510.)*0.83, (r.height()*0.27).min(128.)));
+        ui.painter().rect_filled(capsule,64,Color32::from_rgb(18,19,26));
+        let dot=capsule.left_center()+vec2(38.,0.);
+        ui.painter().circle_filled(dot,6.,if self.paused||self.mic.is_none(){Color32::GRAY}else{Color32::from_rgb(84,234,181)});
+        self.bars(ui,capsule.center(),capsule.width()*0.58,capsule.height()*0.68,false);
+        Self::symbol(ui,capsule.right_center()-vec2(38.,0.),2,Color32::WHITE);
+        ui.painter().text(at(0.075),Align2::CENTER_CENTER,"RAINYDIVE   /   MN",FontId::proportional(14.),muted);
         let title:&str=if self.mic.is_none() && self.design.error {"Оролтоо шалгана уу"}else if self.worker.is_some() {"Ажиллаж байна"}else if self.paused {"Түр зогссон"}else if self.mic.is_none() {"Микрофон унтарсан"}else if self.wake_only && self.awake_until.is_none() && self.mic_status=="Сонсож байна" {"«Рэйни» гэж дуудаарай"}else {&self.mic_status};
         let count=title.chars().count().max(1) as f32;
         let font=(r.width()/(count*0.63)).clamp(17.,(r.height().min(600.)*0.116).max(17.));
@@ -347,7 +385,7 @@ impl Dive {
         let muted=if dark {Color32::from_rgb(174,194,226)} else {MUTE};
         let card=if dark {Color32::from_rgb(24,38,68)} else {Color32::WHITE};
         let accent=if dark {AQUA} else {BLUE};
-        let bg=if compact {Color32::from_rgb(15,32,66)}else if dark {NIGHT} else {ICE};
+        let bg=if compact {Color32::TRANSPARENT}else if dark {NIGHT} else {ICE};
         if self.worker.is_some() || self.deadline.is_some() {ctx.request_repaint_after(Duration::from_millis(100));}
         CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(if compact { 6 } else if self.design.page==0 && !self.mic_test && self.pending.is_none() { 12 } else { 20 })).show(ctx,|ui|{
             ui.visuals_mut().override_text_color=Some(ink);
@@ -430,34 +468,8 @@ impl Dive {
                     }
                     if self.design.page==1{
                         ui.heading("Яриа таних");
-                        ui.horizontal(|ui|{
-                            ui.selectable_label(!self.online.active(),"Офлайн").clicked().then(||{
-                                self.online=Default::default();self.design.draft=Default::default();
-                                if self.mic.is_some(){self.restart_voice(ctx,false);}
-                            });
-                            if ui.selectable_label(self.online.active(),"Үүлэн").clicked(){self.design.page=9;}
-                        });
-                        let chosen=personal::model();
-                        egui::Frame::new().fill(card).corner_radius(16).inner_margin(16).show(ui,|ui|{
-                            ui.set_width(ui.available_width());
-                            for i in [2,3,0,1]{
-                                let (id,label)=personal::MODELS[i];
-                                let installed=personal::available(id);
-                                let active=self.online.audio==0 && chosen==id;
-                                ui.horizontal(|ui|{
-                                    let radio=RadioButton::new(active,RichText::new(label).size(16.));
-                                    if ui.add_enabled(installed,radio).clicked() && !active{
-                                        if personal::save("model.txt",id.as_bytes()).is_ok(){
-                                            self.online.audio=0;self.design.draft.audio=0;
-                                            if self.mic.is_some(){self.restart_voice(ctx,false);}
-                                        }
-                                    }
-                                    if !installed{ui.small("Суугаагүй");}
-                                });
-                                if i!=1{ui.separator();}
-                            }
-                        });
-                        ui.add_space(10.);
+                        ui.label("Офлайн загваруудыг түр унтраасан. Таны файлууд хадгалагдсан.");
+                        if ui.button("OpenAI болон бусад үйлчилгээ").clicked(){self.design.page=9;}
                         ui.heading("Микрофон");
                         self.input_panel(ui,ctx);
                         if !self.mic_test && ui.add(action("Микрофон шалгах")).clicked(){
@@ -536,7 +548,7 @@ impl Dive {
                         }
                         ui.add_space(14.);
                         ui.label(format!("Микрофон  ·  {}",self.device));
-                        ui.label(if self.online.active(){"Үүлэн AI идэвхтэй. Аудио эсвэл текст сонгосон үйлчилгээ рүү илгээгдэнэ."}else{"Яриаг төхөөрөмж дээр танина."});
+                        ui.label(if self.online.active(){"Үүлэн AI идэвхтэй. Аудио эсвэл текст сонгосон үйлчилгээ рүү илгээгдэнэ."}else{"Яриа танилт унтраалттай."});
                         ui.label(if std::env::var("RAINY_AI").as_deref()==Ok("1") {"Танигдаагүй командын текст localhost руу очиж болно."}else{"Localhost холболт идэвхгүй."});
                         ui.label(format!("Ажлын хавтас  ·  {}",self.folder.clone().unwrap_or_else(directory).display()));
                         ui.label("Хавтас чирж солино.");
@@ -701,4 +713,23 @@ fn render_all_modes() {
         assert!(!output.shapes.is_empty());
     }
     assert_eq!(icon().rgba.len(),64*64*4);
+}
+
+fn picker(ui:&mut Ui,title:&str,current:&mut String,ids:&[String],audio:bool){
+    ui.label(title);
+    let defaults:&[&str]=if audio{&["gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"]}else{&["gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]};
+    egui::ComboBox::from_id_salt(title).width(ui.available_width()).selected_text(current.as_str()).show_ui(ui,|ui|{
+        if ids.is_empty(){
+            for &id in defaults{ui.selectable_value(current,id.to_owned(),id);}
+        }else{
+            for preferred in [true,false]{
+                for id in ids{
+                    let likely=if audio{id.contains("transcribe")||id.starts_with("whisper")}else{id.starts_with("gpt-")&&!id.contains("audio")&&!id.contains("transcribe")&&!id.contains("realtime")&&!id.contains("image")};
+                    if likely==preferred{ui.selectable_value(current,id.clone(),id.as_str());}
+                }
+                if preferred{ui.separator();}
+            }
+        }
+    });
+    ui.add(TextEdit::singleline(current).id_salt(("edit",title)).desired_width(f32::INFINITY));
 }

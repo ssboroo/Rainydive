@@ -200,9 +200,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
         }
         return Ok(());
     }
-    let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("rainy-mn.bin"));
-    if online.audio==0 && !enrolling && crate::personal::model()=="native" && !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
+    if online.audio==0 && !enrolling {return Err("Офлайн танилтыг түр зогсоосон.".into())}
     emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
     let mut profile=crate::personal::profile()?;
     let mut speaker=if enrolling||profile.is_some(){Some(Recognizer::open("speaker.onnx")?)}else{None};

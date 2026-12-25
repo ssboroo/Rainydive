@@ -1,0 +1,21 @@
+name: Rainydive OpenDive Windows
+on:
+  push:
+    branches: [feature/opendive-openai-mn]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable test --bin rainydive
+      - run: cargo +stable build --release --bin rainydive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rainydive-OpenDive-MN
+          path: target/release/rainydive.exe
+          if-no-files-found: error

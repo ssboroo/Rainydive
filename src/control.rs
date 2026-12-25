@@ -24,6 +24,10 @@ pub fn parse(text: &str) -> Option<Action> {
         "энтер дар" | "ентер дар" | "enter дар" | "enter" => Some(Key(13)),
         "эскейп дар" | "escape" | "esc дар" => Some(Key(27)),
         "зай ав" | "зай дар" | "space" => Some(Key(32)),
+        "эхэнд оч" => Some(Key(36)),
+        "төгсгөлд оч" => Some(Key(35)),
+        "хуудас дээш" => Some(Key(33)),
+        "хуудас доош" => Some(Key(34)),
         "зүүн сум" => Some(Key(37)),
         "дээш сум" => Some(Key(38)),
         "баруун сум" => Some(Key(39)),
@@ -126,6 +130,28 @@ mod native {
         Ok(Target { label, anchor, action, content })
     }
 
+    fn send(action: Action, origin: Option<(i32,i32)>) -> Result<()> {
+        use opendive_core::{Input, Button, Key, Point};
+        let mut device = opendive_platform::SystemInput;
+        match action {
+            Action::Move(dx,dy) => {
+                let (x,y) = origin.ok_or("Заагч алга.")?;
+                device.move_to(Point::new(x.saturating_add(dx), y.saturating_add(dy)))
+            }
+            Action::Click(right) | Action::GridClick(right,_,_) =>
+                device.click(if right { Button::Right } else { Button::Left }),
+            // Win32 counts 120 units per notch, Enigo counts positive steps down.
+            Action::Wheel(delta) => device.scroll(0, -(delta / 120)),
+            Action::Key(code) => device.press(&[match code {
+                9 => Key::Tab, 13 => Key::Enter, 32 => Key::Space,
+                33 => Key::PageUp, 34 => Key::PageDown, 35 => Key::End, 36 => Key::Home,
+                37 => Key::Left, 38 => Key::Up, 39 => Key::Right, 40 => Key::Down,
+                _ => return Err("Дэмжигдээгүй товч.".into()),
+            }]),
+            Action::Dictate => return Err("Текстийг тусад нь шалгана.".into()),
+        }.map_err(|e| format!("OpenDive оролтын алдаа · {e}"))
+    }
+
     pub fn apply(target: Target) -> Result<String> {
         unsafe {
             if [VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN,VK_LBUTTON,VK_RBUTTON,VK_MBUTTON]
@@ -135,8 +161,7 @@ mod native {
             if snapshot(target.action)? != target.anchor {
                 return Err("Цонх, фокус эсвэл заагч өөрчлөгдсөн тул цуцаллаа.".into());
             }
-            let mut events: [INPUT;2] = std::mem::zeroed();
-            let count = match target.action {
+            match target.action {
                 Action::Dictate => {
                     crate::dictation::validate(&target.content)?;
                     let mut batch = Vec::with_capacity(target.content.len() * 2);
@@ -156,39 +181,19 @@ mod native {
                     }
                     return Ok("Текст илгээлээ. Бичсэнээ шалгана уу.".into());
                 }
-                Action::Move(dx,dy) => {
-                    let (x,y) = target.anchor.point.ok_or("Заагч алга.")?;
-                    if SetCursorPos(x.saturating_add(dx),y.saturating_add(dy)) == 0 {
-                        return Err("Заагчийг хөдөлгөж чадсангүй.".into());
-                    }
-                    return Ok("Заагчийн байрлалыг өөрчиллөө.".into());
-                }
-                Action::Key(key) => {
-                    for e in &mut events { e.r#type = INPUT_KEYBOARD; e.Anonymous.ki.wVk = key; }
+                // OpenDive has no Escape key. Keep the native pair and partial-send cleanup.
+                Action::Key(27) => {
+                    let mut events: [INPUT;2] = std::mem::zeroed();
+                    for e in &mut events { e.r#type = INPUT_KEYBOARD; e.Anonymous.ki.wVk = 27; }
                     events[1].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
-                    2
+                    let size = std::mem::size_of::<INPUT>() as i32;
+                    let sent = SendInput(2, events.as_ptr(), size);
+                    if sent != 2 {
+                        if sent == 1 { SendInput(1, &events[1], size); }
+                        return Err("Windows оролтыг бүрэн хүлээж авсангүй.".into());
+                    }
                 }
-                Action::Wheel(delta) => {
-                    events[0].r#type = INPUT_MOUSE;
-                    events[0].Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
-                    events[0].Anonymous.mi.mouseData = delta as u32;
-                    1
-                }
-                Action::Click(right) | Action::GridClick(right,_,_) => {
-                    let (down,up) = if right { (MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_RIGHTUP) }
-                                    else { (MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_LEFTUP) };
-                    events[0].r#type = INPUT_MOUSE;
-                    events[1].r#type = INPUT_MOUSE;
-                    events[0].Anonymous.mi.dwFlags = down;
-                    events[1].Anonymous.mi.dwFlags = up;
-                    2
-                }
-            };
-            let size = std::mem::size_of::<INPUT>() as i32;
-            let sent = SendInput(count, events.as_ptr(), size);
-            if sent != count {
-                if sent == 1 && count == 2 { SendInput(1, &events[1], size); }
-                return Err("Windows оролтыг бүрэн хүлээж авсангүй.".into());
+                action => send(action, target.anchor.point)?,
             }
         }
         Ok("Оролтыг илгээлээ.".into())
@@ -207,7 +212,7 @@ fn strict_controls() {
     for (s,a) in [("Хулганаа баруун 20 пиксел.", Move(20,0)),("Хулгана зүүн бага",Move(-10,0)),
         ("курсор дээш",Move(0,-60)),("Хулганаа доош их",Move(0,200)),("Зүүн товч дар",Click(false)),
         ("баруун товч дар",Click(true)),("доош гүйлгэ",Wheel(-360)),("Энтер дар!",Key(13)),
-        ("Таб дар",Key(9)),("Дээш сум",Key(38))] { assert_eq!(parse(s),Some(a)); }
+        ("эхэнд оч",Key(36)),("төгсгөлд оч",Key(35)),("хуудас дээш",Key(33)),("хуудас доош",Key(34)),("Таб дар",Key(9)),("Дээш сум",Key(38))] { assert_eq!(parse(s),Some(a)); }
     for s in ["битгий дар", "энтер дар уу?", "mouse up 0","mouse up 501","дар дараа нь дар","хулгана зүүн -1"] {
         assert_eq!(parse(s),None);
     }

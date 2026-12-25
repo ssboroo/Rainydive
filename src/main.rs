@@ -167,6 +167,13 @@ impl Dive {
             self.enrolling=false;
             self.mic_status = "Микрофон унтарсан".into();
         } else {
+            if self.online.audio==0 && !self.input_only && !self.enrolling {
+                self.compact(ctx,false);
+                self.mic_test=false;
+                self.design.page=9;
+                self.mic_status="Ярианы загвараа сонгоно уу".into();
+                return;
+            }
             self.mic_status = "Ачаалж байна…".into();
             self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only,self.enrolling,self.online.clone()));
         }
@@ -362,6 +369,7 @@ fn action(text: &str) -> impl Widget + '_ {
 }
 
 impl eframe::App for Dive {
+    fn clear_color(&self,_:&Visuals)->[f32;4]{[0.;4]}
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.key_pressed(Key::F9)) { self.compact(ctx,!self.design.compact); }
         if ctx.input(|i| i.key_pressed(Key::F8)) { self.toggle_mic(ctx); }
@@ -454,7 +462,7 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
     }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([500.,480.]),
+        viewport: ViewportBuilder::default().with_transparent(true).with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([500.,480.]),
         ..Default::default()
     };
     eframe::run_native("Rainydive", options, Box::new(|cc| {
