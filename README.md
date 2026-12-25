@@ -17,3 +17,22 @@
 - **Утас:** 90220101
 
 Дэлгэрэнгүй архитектурыг [ARCHITECTURE.md](./ARCHITECTURE.md)-ээс уншина уу.
+
+## Windows суулгагч (.exe / .msi) бүтээх ба Release гаргах
+
+RAINY STUDIO брэндтэй `icon.ico` болон PNG дүрсүүдийг `src-tauri/build.rs` нь build бүрийн өмнө автоматаар үүсгэдэг тул гараар бэлдэх шаардлагагүй.
+
+**Локал Windows компьютер дээр:**
+
+```powershell
+npm ci
+npm run build
+npx @tauri-apps/cli@latest build --bundles nsis,msi
+```
+
+Суулгагчид `target/release/bundle/nsis/*.exe` (NSIS, зөвхөн тухайн хэрэглэгчид суулгана) болон `target/release/bundle/msi/*.msi` (WiX) хавтсанд үүснэ.
+
+**GitHub Actions-аар Release гаргах:**
+
+- Tag үүсгэж push хийх: `git tag v2.0.0-alpha.1 && git push origin v2.0.0-alpha.1` — `v2-release` workflow нь Windows `.exe` болон `.msi` суулгагчийг бүтээж, `SHA256SUMS.txt`-ийн хамт GitHub Release-д нийтэлнэ.
+- Эсвэл GitHub → Actions → **Rainydive v2 Windows Release** → **Run workflow** (`workflow_dispatch`) сонгоход суулгагчид Release үүсгэлгүйгээр workflow artifact болж хадгалагдана.

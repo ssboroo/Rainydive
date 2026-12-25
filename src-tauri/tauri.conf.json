@@ -28,13 +28,32 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "publisher": "RAINY STUDIO",
+    "copyright": "© 2026 RAINY STUDIO",
+    "category": "Productivity",
+    "shortDescription": "Монгол хэлний дуут ухаалаг туслах (RAINY STUDIO)",
+    "longDescription": "RAINYDIVE v2 — Офлайн монгол яриа таних, дэлгэц унших болон Windows UI Automation бүхий ухаалаг туслах. Холбоо барих: business@rainy.studio / 90220101",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/icon.png"
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
     ],
-    "publisher": "RAINY STUDIO",
-    "copyright": "© 2026 RAINY STUDIO (business@rainy.studio · 90220101)"
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "en-US"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
   }
 }

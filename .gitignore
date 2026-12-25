@@ -18,3 +18,4 @@ Thumbs.db
 # Generated Tauri build artifacts
 /src-tauri/gen/schemas
 /src-tauri/icons/*.png
+/src-tauri/icons/*.ico

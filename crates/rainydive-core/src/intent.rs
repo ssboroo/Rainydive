@@ -80,6 +80,17 @@ pub enum WindowCommand {
     Restore,
     Focus { target: String },
     List,
+    SnapLeft,
+    SnapRight,
+}
+
+/// System volume adjustment requested by voice/text command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeCommand {
+    Up { steps: u8 },
+    Down { steps: u8 },
+    MuteToggle,
 }
 
 /// Parsed user intent from Mongolian (Cyrillic/Latin) or natural conversational phrasing.
@@ -92,6 +103,7 @@ pub enum Intent {
     OpenFolder { folder: String },
     OpenApp { app: AppTarget },
     Window { command: WindowCommand },
+    Volume { action: VolumeCommand },
     Dictate { text: String },
     VoiceGrid { cell: Option<u8> },
     CustomPhrase { phrase_id: String, name: String, mapped_command: String },
@@ -329,7 +341,23 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
+    // System volume (before window rules so "дууны цонх" style phrases stay safe).
+    if let Some(action) = parse_volume_command(&cleaned) {
+        return Intent::Volume { action };
+    }
+
     if contains_any(&cleaned, &["цонх", "tsonh", "window"]) {
+        let snap_word = contains_any(&cleaned, &["наа", "байрлуул", "зэрэгцүүл", "snap", "naa"]);
+        if snap_word && contains_any(&cleaned, &["баруун", "baruun", "right"]) {
+            return Intent::Window {
+                command: WindowCommand::SnapRight,
+            };
+        }
+        if snap_word {
+            return Intent::Window {
+                command: WindowCommand::SnapLeft,
+            };
+        }
         if contains_any(&cleaned, &["жижигрүүл", "хураа", "minimize", "jijigruul"]) {
             return Intent::Window {
                 command: WindowCommand::Minimize,
@@ -401,6 +429,37 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
             original: raw.to_string(),
         }
     }
+}
+
+/// Detect a volume command. Requires a sound noun plus a direction/mute verb so
+/// unrelated words containing "дуу" (e.g. "дуудах") are not captured.
+fn parse_volume_command(cleaned: &str) -> Option<VolumeCommand> {
+    let noun = contains_any(
+        cleaned,
+        &["дуу", "дууг", "дууны", "чимээ", "чанга", "volume", "дууг"],
+    );
+    if !noun {
+        return None;
+    }
+    let steps = cleaned
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|t| !t.is_empty())
+        .and_then(|t| t.parse::<u32>().ok())
+        .map(|n| n.clamp(1, 25) as u8)
+        .unwrap_or(5);
+    if contains_any(cleaned, &["дуугүй", "mute", "дууг хаа", "дуу хаа", "чимээгүй"]) {
+        return Some(VolumeCommand::MuteToggle);
+    }
+    if contains_any(cleaned, &["сул", "багасга", "бууруул", "нам", "down", "sul", "bagasga"]) {
+        return Some(VolumeCommand::Down { steps });
+    }
+    if contains_any(
+        cleaned,
+        &["чанга", "ихэсгэ", "нэмэ", "өсгө", "up", "changa", "nem"],
+    ) {
+        return Some(VolumeCommand::Up { steps });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -482,6 +541,34 @@ mod tests {
                 name: "Өглөөний тайлан".into(),
                 mapped_command: "Excel нэгтгэ".into(),
             }
+        );
+    }
+
+    #[test]
+    fn parses_window_snap_and_volume_commands() {
+        assert_eq!(
+            parse_command("цонхыг зүүн тийш наа", &[]),
+            Intent::Window { command: WindowCommand::SnapLeft }
+        );
+        assert_eq!(
+            parse_command("цонх баруун тийш наа", &[]),
+            Intent::Window { command: WindowCommand::SnapRight }
+        );
+        assert_eq!(
+            parse_command("дууг чангал", &[]),
+            Intent::Volume { action: VolumeCommand::Up { steps: 5 } }
+        );
+        assert_eq!(
+            parse_command("дууг 3 шат сулла", &[]),
+            Intent::Volume { action: VolumeCommand::Down { steps: 3 } }
+        );
+        assert_eq!(
+            parse_command("дууг 90 шат чангал", &[]),
+            Intent::Volume { action: VolumeCommand::Up { steps: 25 } }
+        );
+        assert_eq!(
+            parse_command("дууг хаа", &[]),
+            Intent::Volume { action: VolumeCommand::MuteToggle }
         );
     }
 }

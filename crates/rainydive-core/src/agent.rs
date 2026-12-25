@@ -175,6 +175,7 @@ pub fn classify_risk(intent: &Intent) -> RiskLevel {
         | Intent::OpenFolder { .. }
         | Intent::OpenApp { .. }
         | Intent::Window { .. }
+        | Intent::Volume { .. }
         | Intent::Dictate { .. }
         | Intent::VoiceGrid { .. }
         | Intent::CustomPhrase { .. }
@@ -559,6 +560,7 @@ pub fn describe_intent_mn(intent: &Intent) -> String {
         Intent::OpenFolder { folder } => format!("Хавтас нээх ({})", folder),
         Intent::OpenApp { app } => format!("{} нээх", app.display_mn()),
         Intent::Window { command } => format!("Цонх удирдах ({:?})", command),
+        Intent::Volume { action } => format!("Системийн дуу тохируулах ({:?})", action),
         Intent::Dictate { text } => format!("Монгол диктовка: «{}»", text),
         Intent::VoiceGrid { cell } => match cell {
             Some(c) => format!("3×3 Дуут тор — {}-р нүд рүү чиглүүлэх", c),

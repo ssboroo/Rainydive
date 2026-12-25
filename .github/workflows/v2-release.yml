@@ -1,0 +1,82 @@
+name: Rainydive v2 Windows Release
+
+on:
+  push:
+    tags: ["v2.*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v2.0.0-alpha.1). Used only for artifact naming."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Windows .exe (NSIS) & .msi (WiX) Installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build Windows installers (NSIS .exe + WiX .msi)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --bundles nsis,msi
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v2.') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v2.') && format('RAINYDIVE {0}', github.ref_name) || '' }}
+          releaseBody: "RAINYDIVE v2 — RAINY STUDIO. Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101"
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path "target/release/bundle" -Recurse -File |
+            Where-Object { $_.Extension -in ".exe", ".msi" }
+          if (-not $files) { throw "No .exe or .msi installers were produced." }
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower()
+            "$hash  $($f.Name)"
+            Write-Host "$($f.FullName)"
+          }
+          $lines | Set-Content -Encoding ascii "SHA256SUMS.txt"
+          Get-Content "SHA256SUMS.txt"
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          foreach ($f in $files) { Copy-Item $f.FullName "release-assets/" }
+          Copy-Item "SHA256SUMS.txt" "release-assets/"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rainydive-windows-installers-${{ inputs.release_tag || github.ref_name }}
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Attach SHA256SUMS.txt to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v2.')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" "release-assets/SHA256SUMS.txt" --clobber

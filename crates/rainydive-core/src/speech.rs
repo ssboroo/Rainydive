@@ -116,7 +116,7 @@ impl ModelManager {
             std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-                .unwrap_or_else(|| std::env::temp_dir())
+                .unwrap_or_else(std::env::temp_dir)
                 .join("rainydive")
                 .join("models")
         }
@@ -173,6 +173,7 @@ impl ModelManager {
     /// Atomically install a model from a local byte stream or HTTP URL:
     /// downloads into <target>.part, checks CancelToken on every chunk, verifies SHA-256,
     /// atomically renames on match, and cleans up .part on any failure or cancellation.
+    #[allow(clippy::too_many_arguments)]
     pub fn install_model_from_reader<R, F>(
         &self,
         model_id: &str,

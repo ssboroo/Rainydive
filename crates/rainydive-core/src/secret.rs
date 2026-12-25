@@ -74,7 +74,7 @@ fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, SecretError> {
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let mut data_in = CRYPT_INTEGER_BLOB {
+    let data_in = CRYPT_INTEGER_BLOB {
         cbData: plain.len() as u32,
         pbData: plain.as_ptr() as *mut u8,
     };
@@ -85,7 +85,7 @@ fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, SecretError> {
 
     let ok = unsafe {
         CryptProtectData(
-            &mut data_in,
+            &data_in,
             ptr::null(),
             ptr::null(),
             ptr::null(),
@@ -115,7 +115,7 @@ fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, SecretError> {
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let mut data_in = CRYPT_INTEGER_BLOB {
+    let data_in = CRYPT_INTEGER_BLOB {
         cbData: cipher.len() as u32,
         pbData: cipher.as_ptr() as *mut u8,
     };
@@ -126,7 +126,7 @@ fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, SecretError> {
 
     let ok = unsafe {
         CryptUnprotectData(
-            &mut data_in,
+            &data_in,
             ptr::null_mut(),
             ptr::null(),
             ptr::null(),

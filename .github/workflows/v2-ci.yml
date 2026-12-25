@@ -37,6 +37,7 @@ jobs:
           cache: "npm"
       - run: npm ci && npm run build
       - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   rust-windows:
     name: Windows Tauri & Win32 Check

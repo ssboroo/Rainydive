@@ -4,19 +4,19 @@ use std::sync::{Arc, Mutex};
 
 use rainydive_core::{
     merge_excel_files as core_merge_excel_files, AgentEngine, AgentState, AppSettings,
-    CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, ModelInfo,
+    CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, WindowCommand, ModelInfo,
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
-    AppTarget, GoalRunResult, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
+    AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
     SecretStore, VoiceProfile,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
     autostart::{is_autostart_enabled, set_autostart_enabled},
-    control::{click_at, dictate_unicode, launch_app},
+    control::{adjust_system_volume, click_at, dictate_unicode, launch_app, VolumeAction},
     grid::cell_center,
     hotkey::HotkeyListener,
     single_instance::SingleInstanceGuard,
-    window::apply_window_command,
+    window::{apply_window_command, snap_foreground_window, SnapSide},
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::MenuBuilder;
@@ -180,9 +180,33 @@ fn run_command(
                     result.message_mn = outcome.detail_mn;
                 }
             }
+            Intent::Window {
+                command: wcmd @ (WindowCommand::SnapLeft | WindowCommand::SnapRight),
+            } => {
+                let side = if *wcmd == WindowCommand::SnapRight {
+                    SnapSide::Right
+                } else {
+                    SnapSide::Left
+                };
+                match snap_with_dry_run(side, dry_run, &token) {
+                    Ok(msg) => result.message_mn = msg,
+                    Err(err) => result.message_mn = err,
+                }
+            }
             Intent::Window { command: wcmd } => {
                 if let Ok(msg) = apply_window_command(wcmd, dry_run, &token) {
                     result.message_mn = msg;
+                }
+            }
+            Intent::Volume { action } => {
+                let volume = match action {
+                    VolumeCommand::Up { steps } => VolumeAction::Up(*steps),
+                    VolumeCommand::Down { steps } => VolumeAction::Down(*steps),
+                    VolumeCommand::MuteToggle => VolumeAction::MuteToggle,
+                };
+                match volume_with_dry_run(volume, dry_run, &token) {
+                    Ok(msg) => result.message_mn = msg,
+                    Err(err) => result.message_mn = err,
                 }
             }
             Intent::VoiceGrid { cell: Some(c) } => {
@@ -599,6 +623,56 @@ fn inspect_screen(
     Ok(inspect_now(allow_sensitive.unwrap_or(false)))
 }
 
+/// Snap the foreground window unless Dry-Run is active (then only describe it).
+/// Step count from an optional numeric payload (defaults to 5, clamped later to 1..=25).
+fn payload_steps(payload: Option<&str>) -> u8 {
+    payload
+        .and_then(|p| {
+            p.split(|c: char| !c.is_ascii_digit())
+                .find(|t| !t.is_empty())
+                .and_then(|t| t.parse::<u32>().ok())
+        })
+        .map(|n| n.min(25) as u8)
+        .unwrap_or(rainydive_windows::control::VOLUME_DEFAULT_STEPS)
+}
+
+fn snap_with_dry_run(side: SnapSide, dry_run: bool, token: &CancelToken) -> Result<String, String> {
+    if token.is_cancelled() {
+        return Err("Яаралтай зогсоолт идэвхжсэн тул цонхны үйлдлийг цуцаллаа".into());
+    }
+    if dry_run {
+        let what = match side {
+            SnapSide::Left => "зүүн тал руу наах",
+            SnapSide::Right => "баруун тал руу наах",
+            SnapSide::Maximize => "томруулах",
+            SnapSide::Minimize => "жижигрүүлэх",
+            SnapSide::Restore => "сэргээх",
+        };
+        return Ok(format!("[Dry-Run] Идэвхтэй цонхыг {} байсан", what));
+    }
+    snap_foreground_window(side, token)
+}
+
+/// Adjust system volume unless Dry-Run is active (then only describe it).
+fn volume_with_dry_run(
+    action: VolumeAction,
+    dry_run: bool,
+    token: &CancelToken,
+) -> Result<String, String> {
+    if token.is_cancelled() {
+        return Err("Яаралтай зогсоолт идэвхжсэн тул дууны үйлдлийг цуцаллаа".into());
+    }
+    if dry_run {
+        let what = match action.clamped() {
+            VolumeAction::Up(n) => format!("{} шат чангалах", n),
+            VolumeAction::Down(n) => format!("{} шат суллах", n),
+            VolumeAction::MuteToggle => "хаах/нээх төлөвийг солих".to_string(),
+        };
+        return Ok(format!("[Dry-Run] Системийн дууг {} байсан", what));
+    }
+    adjust_system_volume(action, token)
+}
+
 fn app_target_from_key(key: &str) -> Option<AppTarget> {
     match key {
         "calculator" => Some(AppTarget::Calculator),
@@ -638,6 +712,31 @@ fn perform_executed_steps(
                 if let Some(text) = ev.payload.as_deref() {
                     let _ = dictate_unicode(text, false, false, &token);
                 }
+            }
+            "snap_window" => {
+                let side = ev
+                    .target
+                    .as_deref()
+                    .map(SnapSide::from_label)
+                    .unwrap_or(SnapSide::Left);
+                let _ = snap_foreground_window(side, &token);
+            }
+            "window_maximize" => {
+                let _ = snap_foreground_window(SnapSide::Maximize, &token);
+            }
+            "window_minimize" => {
+                let _ = snap_foreground_window(SnapSide::Minimize, &token);
+            }
+            "volume_up" => {
+                let steps = payload_steps(ev.payload.as_deref());
+                let _ = adjust_system_volume(VolumeAction::Up(steps), &token);
+            }
+            "volume_down" => {
+                let steps = payload_steps(ev.payload.as_deref());
+                let _ = adjust_system_volume(VolumeAction::Down(steps), &token);
+            }
+            "volume_mute" => {
+                let _ = adjust_system_volume(VolumeAction::MuteToggle, &token);
             }
             "calculate" => {
                 if let Some(expr) = ev.payload.as_deref() {
