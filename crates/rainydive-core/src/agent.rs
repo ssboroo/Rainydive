@@ -10,6 +10,10 @@ use uuid::Uuid;
 use crate::intent::{parse_command, Intent};
 use crate::personal::{CustomPhrase, OperatingMode};
 
+#[path = "agent_goal.rs"]
+mod goal;
+pub use goal::*;
+
 /// Thread-safe, generation-tracked emergency stop controller.
 /// Resetting for a new task increments the generation counter so any in-flight
 /// CancelToken from a prior run stays permanently cancelled.
@@ -189,6 +193,7 @@ pub struct AgentEngine {
     seen_signatures: HashSet<String>,
     steps_used: usize,
     task_started_at: Option<Instant>,
+    goal_task: Option<goal::GoalTask>,
 }
 
 impl AgentEngine {
@@ -202,6 +207,7 @@ impl AgentEngine {
             seen_signatures: HashSet::new(),
             steps_used: 0,
             task_started_at: None,
+            goal_task: None,
         }
     }
 
@@ -253,6 +259,7 @@ impl AgentEngine {
         self.stop.trigger();
         self.pending = None;
         self.state = AgentState::Cancelled;
+        self.clear_goal_on_stop(false);
         self.push_journal(
             "emergency_stop",
             "Яаралтай зогсоолт идэвхжлээ — бүх үйлдэл болон хүлээгдэж буй зөвшөөрлийг цуцаллаа.",
@@ -267,6 +274,7 @@ impl AgentEngine {
         self.seen_signatures.clear();
         self.steps_used = 0;
         self.task_started_at = None;
+        self.clear_goal_on_stop(true);
         self.state = AgentState::Ready;
     }
 

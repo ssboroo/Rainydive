@@ -46,7 +46,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, AutoStartError> {
         if enabled {
             let exe = std::env::current_exe()
                 .map_err(|e| AutoStartError::System(e.to_string()))?;
-            let quoted = format!(""{}"", exe.display());
+            let quoted = format!("\"{}\"", exe.display());
             let out = Command::new("reg.exe")
                 .args([
                     "add",
@@ -88,6 +88,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, AutoStartError> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
     use super::*;
 
     #[test]

@@ -191,6 +191,11 @@ export const App: React.FC = () => {
             setWindowMode("pill");
             window.location.hash = "pill";
           }}
+          onOpenAgent={() => {
+            setActiveTab("agent");
+            setWindowMode("settings");
+            window.location.hash = "agent";
+          }}
           onOpenSettings={() => {
             setActiveTab("settings");
             setWindowMode("settings");

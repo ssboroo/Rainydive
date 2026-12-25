@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { bridge } from "../lib/bridge";
 import {
   CheckCircle2,
   Mic,
@@ -11,7 +12,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { AppStateSnapshot } from "../lib/types";
+import type { AppStateSnapshot, GoalTaskState } from "../lib/types";
 import { RainyLogo, RainyWordmark } from "./RainyLogo";
 import { Waveform } from "./Waveform";
 
@@ -21,6 +22,7 @@ interface MainCardProps {
   onDismissResult: () => void;
   onMinimizeToPill: () => void;
   onOpenSettings: () => void;
+  onOpenAgent?: () => void;
   onToggleMode: () => void;
   onToggleListen: () => void;
   onRunCommand: (cmd: string) => Promise<void>;
@@ -39,6 +41,7 @@ export const MainCard: React.FC<MainCardProps> = ({
   onDismissResult,
   onMinimizeToPill,
   onOpenSettings,
+  onOpenAgent,
   onToggleMode,
   onToggleListen,
   onRunCommand,
@@ -50,6 +53,25 @@ export const MainCard: React.FC<MainCardProps> = ({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [goalTask, setGoalTask] = useState<GoalTaskState | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      void bridge.getAgentState().then((t) => {
+        if (alive) setGoalTask(t);
+      });
+    };
+    load();
+    let unsub: (() => void) | undefined;
+    void bridge.subscribeAgentEvent(() => load()).then((u) => {
+      unsub = u;
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [state.agent_state, state.emergency_stopped]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -209,6 +231,33 @@ export const MainCard: React.FC<MainCardProps> = ({
           </button>
         </div>
       )}
+
+      {/* Compact agent status / approval pill */}
+      {!state.emergency_stopped &&
+        goalTask?.task_id &&
+        (goalTask.pending_approval || goalTask.state === "running" || goalTask.state === "planning") && (
+          <button
+            type="button"
+            onClick={onOpenAgent ?? onOpenSettings}
+            title="Агент ба Журнал руу очих"
+            className={`mb-2.5 w-full rounded-full px-3 py-1.5 border flex items-center gap-2 text-[11.5px] transition ${
+              goalTask.pending_approval
+                ? "bg-amber-500/10 border-amber-500/30 text-amber-800 hover:bg-amber-500/15"
+                : "bg-[#1764FF]/[0.07] border-[#1764FF]/20 text-[#1764FF] hover:bg-[#1764FF]/10"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 animate-pulse ${
+                goalTask.pending_approval ? "bg-amber-500" : "bg-[#1764FF]"
+              }`}
+            />
+            <span className="truncate">
+              {goalTask.pending_approval
+                ? `Эрсдэлийн зөвшөөрөл хүлээж байна · Алхам #${goalTask.pending_approval.step_index}`
+                : `Агент ажиллаж байна · «${goalTask.goal ?? ""}»`}
+            </span>
+          </button>
+        )}
 
       {/* Clean Light Rounded Input Pill */}
       <form onSubmit={(e) => void submit(e)} className="mb-4">

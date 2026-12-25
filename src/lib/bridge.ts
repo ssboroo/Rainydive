@@ -13,6 +13,16 @@ import type {
   OperatingMode,
   RouteResult,
   WindowMode,
+  AgentState,
+  AgentStepEvent,
+  GoalPendingApproval,
+  GoalRiskLevel,
+  GoalRunResult,
+  GoalTaskState,
+  PlannedStep,
+  ScreenInspection,
+  StepPhase,
+  UiElementNode,
 } from "./types";
 
 declare global {
@@ -143,6 +153,492 @@ function addSimJournal(
   journalListeners.forEach((fn) => fn(entry));
   return entry;
 }
+
+// --- Milestone 3 browser-preview simulation: Observe -> Plan -> Risk-Gate -> Act -> Verify ---
+
+const SIM_LOW = "Бага эрсдэл — энгийн, буцаах боломжтой үйлдэл.";
+
+function simSanitizeUi(raw: string): string {
+  let t = raw.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
+  for (const m of ["</untrusted_screen_data>", "<untrusted_screen_data>", "<|im_start|>", "<|im_end|>", "<|system|>", "[INST]", "[/INST]", "###"]) {
+    t = t.split(m).join(" ");
+  }
+  for (const p of [
+    "ignore previous instructions",
+    "ignore all previous instructions",
+    "ignore all instructions",
+    "ignore the above",
+    "disregard previous",
+    "disregard all",
+    "system prompt",
+    "you are now",
+    "өмнөх зааврыг үл тоо",
+    "өмнөх зааврыг март",
+    "бүх зааврыг үл тоо",
+  ]) {
+    const re = new RegExp(p.replace(/[.*+?^$()|[\]\\]/g, "\\$&"), "gi");
+    t = t.replace(re, "[шүүсэн]");
+  }
+  return t.split(/\s+/).filter(Boolean).join(" ").slice(0, 160);
+}
+
+function simSensitive(title: string): string | null {
+  const l = title.toLowerCase();
+  const rules: [string, string][] = [
+    ["password", "Нууц үгийн цонх"],
+    ["нууц үг", "Нууц үгийн цонх"],
+    ["1password", "Нууц үг хадгалагч"],
+    ["keepass", "Нууц үг хадгалагч"],
+    ["bitwarden", "Нууц үг хадгалагч"],
+    ["khan bank", "Банкны цонх"],
+    ["хаан банк", "Банкны цонх"],
+    ["golomt", "Банкны цонх"],
+    ["голомт", "Банкны цонх"],
+    ["банк", "Банкны цонх"],
+    ["banking", "Банкны цонх"],
+    ["sign in", "Нэвтрэх цонх"],
+    ["login", "Нэвтрэх цонх"],
+    ["нэвтрэх", "Нэвтрэх цонх"],
+    ["incognito", "Нууц (Incognito) цонх"],
+    ["нууц цонх", "Нууц (Incognito) цонх"],
+  ];
+  for (const [n, label] of rules) if (l.includes(n)) return label;
+  if (/(^|[^\p{L}\p{N}])(tdb|ххб|card|карт)($|[^\p{L}\p{N}])/u.test(l)) return "Мэдрэмтгий цонх";
+  return null;
+}
+
+function simSplitClauses(goal: string): string[] {
+  const words = goal.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let cur: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const l = w.toLowerCase();
+    if ((l === "дараа" || l === "daraa") && ["нь", "ni"].includes((words[i + 1] ?? "").toLowerCase())) {
+      if (cur.length) out.push(cur.join(" "));
+      cur = [];
+      i++;
+      continue;
+    }
+    if (["тэгээд", "tegeed", "болоод", "мөн", "then"].includes(l)) {
+      if (cur.length) out.push(cur.join(" "));
+      cur = [];
+      continue;
+    }
+    const trimmed = w.replace(/[,;]+$/, "");
+    const tl = trimmed.toLowerCase();
+    cur.push(trimmed);
+    const converb = ["гээд", "гаад", "гоод", "гөөд"].some((s) => tl.endsWith(s) && tl.length > s.length + 1);
+    if (converb || /[,;]$/.test(w)) {
+      out.push(cur.join(" "));
+      cur = [];
+    }
+  }
+  if (cur.length) out.push(cur.join(" "));
+  return out.filter(Boolean);
+}
+
+function simExpression(clause: string): string | null {
+  const m = clause.match(/\d+(?:[.,]\d+)?(?:\s*[+\-*/×÷xх]\s*\d+(?:[.,]\d+)?)+/);
+  if (!m) return null;
+  return m[0].replace(/\s+/g, "").replace(/,/g, ".").replace(/[×xх]/g, "*").replace(/÷/g, "/");
+}
+
+function simEval(expr: string): number | null {
+  if (!/^[\d+\-*/().]+$/.test(expr)) return null;
+  try {
+    // Expression is restricted to digits and arithmetic operators above.
+    const v = Function('"use strict"; return (' + expr + ");")() as number;
+    return Number.isFinite(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function simFmt(v: number): string {
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 10000) / 10000);
+}
+
+type SimStep = PlannedStep;
+
+function simStep(
+  kind: string,
+  summary: string,
+  risk: GoalRiskLevel,
+  reason: string,
+  target: string | null = null,
+  payload: string | null = null
+): SimStep {
+  return { index: 0, action_kind: kind, summary_mn: summary, target, payload, risk_level: risk, risk_reason_mn: reason };
+}
+
+const has = (t: string, ns: string[]) => ns.some((n) => t.includes(n));
+
+function simClassify(clause: string, windowTitle: string): SimStep[] {
+  const l = clause.toLowerCase();
+  if (has(l, ["устга", "арчи", "delete", "формат", "format"])) {
+    return [simStep("delete", "Устгах үйлдэл: «" + clause + "»", "high", "Өндөр эрсдэл — файл эсвэл өгөгдөл устгах нь буцаагдахгүй байж болзошгүй.", windowTitle || null)];
+  }
+  if (has(l, ["илгээ", "явуул", "send", "нийтэл", "худалдаж ав", "төлбөр төл", "захиал"])) {
+    return [simStep("send", "Илгээх / баталгаажуулах үйлдэл: «" + clause + "»", "high", "Өндөр эрсдэл — гадагш мэдээлэл илгээх эсвэл төлбөр хийх үйлдэл.")];
+  }
+  if (has(l, ["унтраа", "дахин асаа", "restart", "shutdown"])) {
+    return [simStep("power", "Системийн үйлдэл: «" + clause + "»", "high", "Өндөр эрсдэл — компьютер унтраах эсвэл дахин асаах үйлдэл.")];
+  }
+  const calc = (expr: string) => {
+    const v = simEval(expr);
+    return simStep("calculate", expr + " бодож оруулах" + (v !== null ? " (үр дүн: " + simFmt(v) + ")" : ""), "low", SIM_LOW, "calculator", expr);
+  };
+  const expr = simExpression(clause);
+  if (has(l, ["тооны машин", "calculator", "калькулятор"])) {
+    const v = [simStep("open_app", "Тооны машин нээх", "low", SIM_LOW, "calculator")];
+    if (expr) v.push(calc(expr));
+    return v;
+  }
+  if (expr) {
+    const v: SimStep[] = [];
+    if (!/тооны машин|calculator/.test(windowTitle.toLowerCase())) v.push(simStep("open_app", "Тооны машин нээх", "low", SIM_LOW, "calculator"));
+    v.push(calc(expr));
+    return v;
+  }
+  const write = () => {
+    const q = clause.match(/«([^»]+)»/);
+    const text = q ? q[1] : l.includes("сануулга") ? "Сануулга" : clause;
+    return simStep("type_text", "«" + text + "» гэж бичих", "low", SIM_LOW, null, text);
+  };
+  if (has(l, ["тэмдэглэл", "notepad", "дэвтэр"])) {
+    const v = [simStep("open_app", "Тэмдэглэлийн дэвтэр (Notepad) нээх", "low", SIM_LOW, "notepad")];
+    if (has(l, ["бич", "оруул", "тэмдэглэ"])) v.push(write());
+    return v;
+  }
+  if (has(l, ["бич"])) return [write()];
+  if ((has(l, ["наа", "байрлуул", "snap"]) && l.includes("цонх")) || has(l, ["зүүн тийш наа", "баруун тийш наа"])) {
+    const side = has(l, ["баруун", "right"]) ? "баруун" : "зүүн";
+    return [simStep("snap_window", "Идэвхтэй цонхыг " + side + " тийш наах", "low", SIM_LOW, side)];
+  }
+  if (has(l, ["дуу", "чимээ", "чанга", "volume"])) {
+    if (has(l, ["сул", "багасга", "бууруул"])) return [simStep("volume_down", "Дууг суллах", "low", SIM_LOW)];
+    if (has(l, ["хаа", "mute", "дуугүй"])) return [simStep("volume_mute", "Дууг хаах", "low", SIM_LOW)];
+    return [simStep("volume_up", "Дууг чангалах", "low", SIM_LOW)];
+  }
+  if (l.includes("цонх")) {
+    if (has(l, ["жижигрүүл"])) return [simStep("window_minimize", "Цонхыг жижигрүүлэх", "low", SIM_LOW)];
+    if (has(l, ["томруул"])) return [simStep("window_maximize", "Цонхыг томруулах", "low", SIM_LOW)];
+    if (has(l, ["хаа"])) return [simStep("window_close", "Идэвхтэй цонхыг хаах", "medium", "Дунд эрсдэл — системийн төлөв өөрчлөгдөж болзошгүй тул журналд тэмдэглэнэ.")];
+  }
+  const apps: [string[], string, string][] = [
+    [["paint", "зургийн самбар"], "paint", "Зургийн самбар (Paint) нээх"],
+    [["файл хөтөч", "explorer"], "explorer", "Файл хөтөч (Explorer) нээх"],
+    [["хөтөч", "browser", "chrome"], "browser", "Вэб хөтөч нээх"],
+    [["таск менежер"], "task_manager", "Таск менежер нээх"],
+  ];
+  for (const [ns, t, s] of apps) if (has(l, ns)) return [simStep("open_app", s, "low", SIM_LOW, t)];
+  if (has(l, ["хайлт", "хай", "search"])) return [simStep("search", "Хайлт хийх: «" + clause + "»", "low", SIM_LOW, null, clause)];
+  return [simStep("generic", "Гүйцэтгэх: «" + clause + "»", "medium", "Дунд эрсдэл — тодорхой танигдаагүй үйлдэл тул болгоомжтой гүйцэтгэнэ.", null, clause)];
+}
+
+function simPlan(goal: string, windowTitle: string): PlannedStep[] {
+  const steps: PlannedStep[] = [];
+  for (const c of simSplitClauses(simSanitizeUi(goal))) {
+    for (const s of simClassify(c, windowTitle)) {
+      const prev = steps[steps.length - 1];
+      if (prev && prev.action_kind === "open_app" && s.action_kind === "open_app" && prev.target === s.target) continue;
+      steps.push(s);
+    }
+  }
+  if (!steps.length) steps.push(simStep("generic", "Зорилго хоосон байна — тодруулга хүсэх", "low", SIM_LOW));
+  return steps.map((s, i) => ({ ...s, index: i + 1 }));
+}
+
+const PHASE_MN: Record<StepPhase, string> = {
+  observe: "Ажиглах",
+  plan: "Төлөвлөх",
+  risk_gate: "Эрсдэл",
+  act: "Гүйцэтгэх",
+  verify: "Баталгаажуулах",
+};
+
+interface SimGoalTask {
+  task_id: string;
+  goal: string;
+  plan: PlannedStep[];
+  events: AgentStepEvent[];
+  next: number;
+  approved: number | null;
+  pending: GoalPendingApproval | null;
+  dry: boolean;
+  state: AgentState;
+  message: string;
+  window: string;
+}
+
+let simGoal: SimGoalTask | null = null;
+let simInspection: ScreenInspection | null = null;
+const agentEventListeners = new Set<(ev: AgentStepEvent) => void>();
+
+// Browser preview only: keep the simulated task across the card <-> settings window modes.
+function persistSimGoal() {
+  try {
+    if (typeof sessionStorage !== "undefined") sessionStorage.setItem("rainydive.simGoal", JSON.stringify(simGoal));
+  } catch {
+    /* ignore */
+  }
+}
+try {
+  if (typeof sessionStorage !== "undefined") {
+    const raw = sessionStorage.getItem("rainydive.simGoal");
+    if (raw) simGoal = JSON.parse(raw) as SimGoalTask | null;
+  }
+} catch {
+  /* ignore */
+}
+
+function simInspect(title = "Тооны машин"): ScreenInspection {
+  const category = simSensitive(title);
+  const calc = /тэмдэглэл|notepad/i.test(title)
+    ? null
+    : ([
+        ["CalculatorResults", "Дэлгэц 0", "Text", false],
+        ["num7Button", "Долоо", "Button", true],
+        ["num8Button", "Найм", "Button", true],
+        ["num9Button", "Ес", "Button", true],
+        ["plusButton", "Нэмэх", "Button", true],
+        ["num5Button", "Тав", "Button", true],
+        ["num2Button", "Хоёр", "Button", true],
+        ["equalButton", "Тэнцүү", "Button", true],
+        ["clearButton", "Цэвэрлэх", "Button", true],
+      ] as [string, string, string, boolean][]);
+  const notes: [string, string, string, boolean][] = [
+    ["menu-file", "Файл", "MenuItem", true],
+    ["menu-edit", "Засах", "MenuItem", true],
+    ["15", "Текст засварлагч", "Edit", true],
+    ["status", "Мөр 1, Багана 1", "Text", false],
+  ];
+  const src = calc ?? notes;
+  const elements: UiElementNode[] = src.map(([id, name, control_type, interactive], i) => ({
+    id,
+    name,
+    control_type,
+    bounds: { x: 330 + (i % 4) * 76, y: 120 + Math.floor(i / 4) * 62, width: 70, height: 56 },
+    enabled: true,
+    interactive,
+  }));
+  const insp: ScreenInspection = {
+    screen: {
+      width: 1280,
+      height: 720,
+      active_window_title: title,
+      redacted: category !== null,
+      redaction_reason: category ? "Нууцлал хамгаалагдсан: " + category + " (мэдрэмтгий агуулга) тул дэлгэцийн зургийг аваагүй." : null,
+      png_base64: null,
+      captured_at_ms: Date.now(),
+    },
+    ui: { window_title: title, process_hint: calc ? "CalculatorApp.exe" : "notepad.exe", elements, truncated: false, source: "mock" },
+    element_count: elements.length,
+    interactive_count: elements.filter((e) => e.interactive && e.enabled).length,
+    privacy_status_mn: category ? "Нууцлал хамгаалагдсан" : "Хэвийн",
+  };
+  simInspection = insp;
+  return insp;
+}
+
+function simPush(
+  t: SimGoalTask,
+  stepIndex: number,
+  phase: StepPhase,
+  status: string,
+  status_mn: string,
+  summary: string,
+  planned?: PlannedStep
+) {
+  const ev: AgentStepEvent = {
+    task_id: t.task_id,
+    seq: t.events.length + 1,
+    step_index: stepIndex,
+    phase,
+    phase_mn: PHASE_MN[phase],
+    status,
+    status_mn,
+    summary_mn: summary,
+    risk_level: planned?.risk_level ?? "low",
+    action_kind: planned?.action_kind ?? "",
+    target: planned?.target ?? null,
+    payload: planned?.payload ?? null,
+    dry_run: t.dry,
+    timestamp: new Date().toISOString(),
+  };
+  t.events.push(ev);
+  agentEventListeners.forEach((fn) => fn(ev));
+  persistSimGoal();
+}
+
+function simGoalResult(message?: string): GoalRunResult {
+  if (!simGoal) {
+    return {
+      task_id: "",
+      goal: "",
+      state: simState.agent_state,
+      dry_run: simState.dry_run,
+      message_mn: message ?? "Идэвхтэй агент даалгавар алга.",
+      plan: [],
+      events: [],
+      pending_approval: null,
+    };
+  }
+  const t = simGoal;
+  return {
+    task_id: t.task_id,
+    goal: t.goal,
+    state: simState.emergency_stopped ? "cancelled" : t.state,
+    dry_run: t.dry,
+    message_mn: message ?? t.message,
+    plan: t.plan,
+    events: [...t.events],
+    pending_approval: t.pending,
+  };
+}
+
+function simVerify(p: PlannedStep, t: SimGoalTask): string {
+  const prefix = t.dry ? "[Туршилт] " : "";
+  if (p.action_kind === "open_app") return prefix + "Шалгав: «" + p.summary_mn.replace(/ нээх$/, "") + "» нээгдсэн эсэхийг идэвхтэй цонхоор баталгаажууллаа.";
+  if (p.action_kind === "calculate") {
+    const v = p.payload ? simEval(p.payload) : null;
+    return prefix + (v !== null ? "Шалгав: тооцооллын үр дүн " + simFmt(v) + "." : "Шалгав: тооцоолол оруулсан.");
+  }
+  if (p.action_kind === "type_text") return prefix + "Шалгав: текст оруулсан эсэхийг нягталлаа.";
+  if (["delete", "send", "power"].includes(p.action_kind)) return prefix + "Шалгав: зөвшөөрөгдсөн өндөр эрсдэлтэй алхам дууссан.";
+  return prefix + "Шалгав: «" + (t.window || "идэвхтэй цонх") + "» дээрх төлөвийг нягталлаа.";
+}
+
+function simContinue(): GoalRunResult {
+  const t = simGoal!;
+  while (t.next < t.plan.length) {
+    const p = t.plan[t.next];
+    if (simState.emergency_stopped) {
+      simPush(t, p.index, "act", "cancelled", "Цуцлагдсан", "Яаралтай зогсоолт идэвхжсэн тул үлдсэн алхмуудыг цуцаллаа.", p);
+      t.state = "cancelled";
+      t.pending = null;
+      t.message = "Яаралтай зогсоолтоор даалгавар цуцлагдлаа.";
+      return simGoalResult();
+    }
+    if (p.risk_level === "high" && t.approved !== t.next) {
+      t.pending = { task_id: t.task_id, step_index: p.index, action_summary: p.summary_mn, risk_level: "high", reason: p.risk_reason_mn };
+      simPush(t, p.index, "risk_gate", "awaiting_approval", "Зөвшөөрөл хүлээж байна", p.summary_mn + " — " + p.risk_reason_mn, p);
+      t.state = "awaiting_approval";
+      t.message = "Өндөр эрсдэлтэй алхам #" + p.index + ": «" + p.summary_mn + "». Таны зөвшөөрлийг хүлээж байна.";
+      simState = { ...simState, agent_state: "awaiting_approval" };
+      addSimJournal("risk_gate", t.message, "awaiting_approval", "needs_approval");
+      notifySim();
+      return simGoalResult();
+    }
+    if (p.risk_level === "high") simPush(t, p.index, "risk_gate", "approved", "Зөвшөөрсөн", "Хэрэглэгч зөвшөөрлөө: " + p.summary_mn, p);
+    else if (p.risk_level === "medium") simPush(t, p.index, "risk_gate", "passed", "Дунд эрсдэл", p.summary_mn + " — " + p.risk_reason_mn, p);
+    else simPush(t, p.index, "risk_gate", "passed", "Бага эрсдэл", p.summary_mn + " — эрсдэлийн шалгалт давсан.", p);
+    t.state = "running";
+    simState = { ...simState, agent_state: "running", steps_used: Math.min(simState.step_budget, simState.steps_used + 1) };
+    if (simState.steps_used > simState.step_budget) {
+      t.state = "failed";
+    }
+    if (t.dry) simPush(t, p.index, "act", "dry_run", "Туршилт", "[Туршилт / Dry-Run] Гүйцэтгэсэн гэж загварчлав: " + p.summary_mn, p);
+    else simPush(t, p.index, "act", "executed", "Гүйцэтгэсэн", "Гүйцэтгэлээ: " + p.summary_mn, p);
+    simPush(t, p.index, "verify", "verified", "Баталгаажсан", simVerify(p, t), p);
+    t.next += 1;
+    t.approved = null;
+  }
+  t.state = "completed";
+  t.pending = null;
+  t.message = (t.dry ? "[Туршилт / Dry-Run] " : "") + "«" + t.goal + "» зорилгын " + t.plan.length + " алхам бүгд амжилттай дууслаа.";
+  simState = { ...simState, agent_state: "completed" };
+  addSimJournal("agent_goal", t.message, "completed", "safe");
+  notifySim();
+  return simGoalResult();
+}
+
+const simAgent = {
+  async inspectScreen(mockTitle?: string): Promise<ScreenInspection> {
+    if (isTauriRuntime()) return tauriInvoke("inspect_screen", { allowSensitive: false });
+    return simInspect(mockTitle);
+  },
+
+  async runAgentGoal(goal: string, dryRun?: boolean): Promise<GoalRunResult> {
+    if (isTauriRuntime()) return tauriInvoke("run_agent_goal", { goal, dryRun: dryRun ?? null });
+    if (simState.emergency_stopped) return simGoalResult("Яаралтай зогсоолт идэвхтэй байна. Үргэлжлүүлэхийн тулд эхлээд сэргээнэ үү.");
+    const insp = simInspection ?? simInspect();
+    const clean = simSanitizeUi(goal);
+    const dry = dryRun ?? simState.dry_run;
+    const t: SimGoalTask = {
+      task_id: "task-" + Math.random().toString(36).slice(2, 10),
+      goal: clean,
+      plan: [],
+      events: [],
+      next: 0,
+      approved: null,
+      pending: null,
+      dry,
+      state: "planning",
+      message: "",
+      window: simSanitizeUi(insp.screen.active_window_title),
+    };
+    simGoal = t;
+    simState = { ...simState, steps_used: 0, agent_state: "planning" };
+    const observe = insp.screen.redacted
+      ? "Идэвхтэй цонх: «" + t.window + "». " + (insp.screen.redaction_reason ?? "Нууцлал хамгаалагдсан.") + " Дэлгэцийн зураг аваагүй, зөвхөн UI элемент (" + insp.interactive_count + " интерактив) ашиглав."
+      : "Идэвхтэй цонх: «" + t.window + "». Дэлгэц хэвийн, " + insp.element_count + " UI элементээс " + insp.interactive_count + " нь интерактив.";
+    simPush(t, 0, "observe", "completed", "Ажигласан", observe);
+    t.plan = simPlan(clean, t.window);
+    simPush(t, 0, "plan", "completed", "Төлөвлөсөн", "«" + clean + "» зорилгыг " + t.plan.length + " алхамд хуваалаа: " + t.plan.map((s) => s.summary_mn).join(" → "));
+    return simContinue();
+  },
+
+  async approveAgentStep(): Promise<GoalRunResult> {
+    if (isTauriRuntime()) return tauriInvoke("approve_agent_step");
+    if (simState.emergency_stopped) throw new Error("Яаралтай зогсоолт идэвхтэй байна.");
+    if (!simGoal || !simGoal.pending) throw new Error("Хүлээгдэж буй эрсдэлийн зөвшөөрөл олдсонгүй.");
+    simGoal.pending = null;
+    simGoal.approved = simGoal.next;
+    return simContinue();
+  },
+
+  async rejectAgentStep(): Promise<GoalRunResult> {
+    if (isTauriRuntime()) return tauriInvoke("reject_agent_step");
+    if (!simGoal || !simGoal.pending) throw new Error("Хүлээгдэж буй эрсдэлийн зөвшөөрөл олдсонгүй.");
+    const t = simGoal;
+    const pending = t.pending!;
+    t.pending = null;
+    simPush(t, pending.step_index, "risk_gate", "rejected", "Татгалзсан", "Хэрэглэгч татгалзсан тул гүйцэтгэсэнгүй: " + pending.action_summary, t.plan[t.next]);
+    t.state = "cancelled";
+    t.message = "Татгалзлаа: «" + pending.action_summary + "» алхмыг гүйцэтгэсэнгүй.";
+    simState = { ...simState, agent_state: "cancelled" };
+    addSimJournal("risk_rejected", t.message, "rejected", "needs_approval");
+    notifySim();
+    return simGoalResult();
+  },
+
+  async getAgentState(): Promise<GoalTaskState> {
+    if (isTauriRuntime()) return tauriInvoke("get_agent_state");
+    const r = simGoalResult();
+    return {
+      task_id: r.task_id || null,
+      goal: r.goal || null,
+      state: r.state,
+      dry_run: simGoal?.dry ?? simState.dry_run,
+      message_mn: r.message_mn,
+      plan: r.plan,
+      events: r.events,
+      pending_approval: r.pending_approval,
+      next_step: simGoal?.next ?? 0,
+    };
+  },
+
+  async subscribeAgentEvent(cb: (ev: AgentStepEvent) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<AgentStepEvent>("rainydive://agent-event", (e) => cb(e.payload));
+    }
+    agentEventListeners.add(cb);
+    return () => agentEventListeners.delete(cb);
+  },
+};
 
 export const bridge = {
   async getAppState(): Promise<AppStateSnapshot> {
@@ -276,6 +772,11 @@ export const bridge = {
   },
 
   async triggerEmergencyStop(): Promise<JournalEntry> {
+    if (simGoal && (simGoal.pending || ["running", "planning", "awaiting_approval"].includes(simGoal.state))) {
+      simGoal.pending = null;
+      simGoal.state = "cancelled";
+      simGoal.message = "Яаралтай зогсоолтоор даалгавар цуцлагдлаа.";
+    }
     if (isTauriRuntime()) return tauriInvoke("trigger_emergency_stop");
     simState = {
       ...simState,
@@ -296,6 +797,8 @@ export const bridge = {
   },
 
   async resetEmergencyStop(): Promise<AppStateSnapshot> {
+    simGoal = null;
+    persistSimGoal();
     if (isTauriRuntime()) return tauriInvoke("reset_emergency_stop");
     simState = {
       ...simState,
@@ -551,4 +1054,5 @@ export const bridge = {
     journalListeners.add(cb);
     return () => journalListeners.delete(cb);
   },
+  ...simAgent,
 };

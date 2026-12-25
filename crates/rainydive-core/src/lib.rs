@@ -10,6 +10,8 @@ pub use agent::{
     AgentEngine, AgentState, CancelToken, EmergencyStop, JournalEntry, PendingApproval, RiskLevel,
     RouteResult, SafetyConfig,
 };
+pub use agent::{AgentStepEvent, GoalPendingApproval, GoalRiskLevel, GoalRunResult, GoalTaskState,
+    ObservationContext, ObservedElement, PlannedStep, StepPhase};
 pub use excel::{inspect_excel, merge_excel_files, ExcelError, ExcelInspectSummary, ExcelMergeSummary};
 pub use intent::{parse_command, AppTarget, FileCategory, Intent, WindowCommand};
 pub use personal::{

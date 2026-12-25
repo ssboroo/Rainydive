@@ -6,6 +6,7 @@ use rainydive_core::{
     merge_excel_files as core_merge_excel_files, AgentEngine, AgentState, AppSettings,
     CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, ModelInfo,
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
+    AppTarget, GoalRunResult, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
     SecretStore, VoiceProfile,
 };
 use rainydive_windows::{
@@ -536,6 +537,187 @@ fn get_journal(state: State<'_, Arc<SharedState>>) -> Vec<JournalEntry> {
     state.engine.lock().unwrap().journal().to_vec()
 }
 
+// ---------------------------------------------------------------------------
+// Milestone 3: screen inspection + multi-step smart agent
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenInspection {
+    pub screen: rainydive_windows::vision::ScreenSnapshot,
+    pub ui: rainydive_windows::uia::UiTreeSnapshot,
+    pub element_count: usize,
+    pub interactive_count: usize,
+    pub privacy_status_mn: String,
+}
+
+fn build_observation(insp: &ScreenInspection) -> ObservationContext {
+    ObservationContext {
+        active_window: insp.screen.active_window_title.clone(),
+        screen_redacted: insp.screen.redacted,
+        redaction_reason: insp.screen.redaction_reason.clone(),
+        ui_elements: insp
+            .ui
+            .elements
+            .iter()
+            .map(|e| ObservedElement {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                control_type: e.control_type.clone(),
+                interactive: e.interactive,
+                enabled: e.enabled,
+            })
+            .collect(),
+    }
+}
+
+fn inspect_now(allow_sensitive: bool) -> ScreenInspection {
+    let screen = rainydive_windows::vision::capture_screen(allow_sensitive);
+    let ui = rainydive_windows::uia::inspect_ui_tree();
+    let interactive_count = ui.interactive_count();
+    let privacy_status_mn = if screen.redacted {
+        "Нууцлал хамгаалагдсан".to_string()
+    } else {
+        "Хэвийн".to_string()
+    };
+    ScreenInspection {
+        element_count: ui.elements.len(),
+        interactive_count,
+        privacy_status_mn,
+        screen,
+        ui,
+    }
+}
+
+#[tauri::command]
+fn inspect_screen(
+    allow_sensitive: Option<bool>,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<ScreenInspection, String> {
+    if state.stop.is_stopped() {
+        return Err("Яаралтай зогсоолт идэвхтэй байна.".into());
+    }
+    Ok(inspect_now(allow_sensitive.unwrap_or(false)))
+}
+
+fn app_target_from_key(key: &str) -> Option<AppTarget> {
+    match key {
+        "calculator" => Some(AppTarget::Calculator),
+        "notepad" => Some(AppTarget::Notepad),
+        "paint" => Some(AppTarget::Paint),
+        "explorer" => Some(AppTarget::Explorer),
+        "task_manager" => Some(AppTarget::TaskManager),
+        "browser" => Some(AppTarget::Browser),
+        _ => None,
+    }
+}
+
+/// Perform OS side effects for steps the pipeline marked as executed.
+/// High-risk steps (delete / send / power) are never automated here: after
+/// explicit approval they are recorded only, so nothing destructive happens
+/// without a dedicated, separately reviewed implementation.
+fn perform_executed_steps(
+    state: &SharedState,
+    result: &GoalRunResult,
+    already_emitted: usize,
+) {
+    if result.dry_run {
+        return;
+    }
+    let token = state.stop.token();
+    for ev in result.events.iter().skip(already_emitted) {
+        if ev.phase != StepPhase::Act || ev.status != "executed" || token.is_cancelled() {
+            continue;
+        }
+        match ev.action_kind.as_str() {
+            "open_app" => {
+                if let Some(target) = ev.target.as_deref().and_then(app_target_from_key) {
+                    let _ = launch_app(&target, false, &token);
+                }
+            }
+            "type_text" => {
+                if let Some(text) = ev.payload.as_deref() {
+                    let _ = dictate_unicode(text, false, false, &token);
+                }
+            }
+            "calculate" => {
+                if let Some(expr) = ev.payload.as_deref() {
+                    let keys = format!("{}=", expr);
+                    let _ = dictate_unicode(&keys, false, false, &token);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn emit_goal_events(app: &AppHandle, result: &GoalRunResult, already_emitted: usize) {
+    for ev in result.events.iter().skip(already_emitted) {
+        let _ = app.emit("rainydive://agent-event", ev);
+    }
+}
+
+#[tauri::command]
+fn run_agent_goal(
+    goal: String,
+    dry_run: Option<bool>,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<GoalRunResult, String> {
+    let goal = goal.trim().to_string();
+    if goal.is_empty() {
+        return Err("Зорилгоо бичнэ үү.".into());
+    }
+    let insp = inspect_now(false);
+    let obs = build_observation(&insp);
+    let result = {
+        let mut engine = state.engine.lock().unwrap();
+        engine.run_agent_goal(&goal, &obs, dry_run)
+    };
+    perform_executed_steps(&state, &result, 0);
+    emit_goal_events(&app, &result, 0);
+    emit_state(&app, &state);
+    Ok(result)
+}
+
+#[tauri::command]
+fn approve_agent_step(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<GoalRunResult, String> {
+    let (before, result) = {
+        let mut engine = state.engine.lock().unwrap();
+        let before = engine.goal_state().events.len();
+        let result = engine.approve_pending_goal()?;
+        (before, result)
+    };
+    perform_executed_steps(&state, &result, before);
+    emit_goal_events(&app, &result, before);
+    emit_state(&app, &state);
+    Ok(result)
+}
+
+#[tauri::command]
+fn reject_agent_step(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<GoalRunResult, String> {
+    let (before, result) = {
+        let mut engine = state.engine.lock().unwrap();
+        let before = engine.goal_state().events.len();
+        let result = engine.reject_pending_goal()?;
+        (before, result)
+    };
+    emit_goal_events(&app, &result, before);
+    emit_state(&app, &state);
+    Ok(result)
+}
+
+#[tauri::command]
+fn get_agent_state(state: State<'_, Arc<SharedState>>) -> GoalTaskState {
+    state.engine.lock().unwrap().goal_state()
+}
+
+
 pub fn run() {
     let single_guard = match SingleInstanceGuard::acquire() {
         Ok(guard) => Some(guard),
@@ -647,6 +829,11 @@ pub fn run() {
             clear_api_keys,
             set_window_mode,
             get_journal,
+            inspect_screen,
+            run_agent_goal,
+            approve_agent_step,
+            reject_agent_step,
+            get_agent_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");

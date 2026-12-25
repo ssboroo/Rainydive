@@ -142,3 +142,108 @@ export interface ExcelMergeSummary {
   total_rows: number;
   files_merged: number;
 }
+
+// --- Milestone 3: screen inspection + multi-step smart agent ---
+
+export interface ScreenSnapshot {
+  width: number;
+  height: number;
+  active_window_title: string;
+  redacted: boolean;
+  redaction_reason: string | null;
+  png_base64: string | null;
+  captured_at_ms: number;
+}
+
+export interface UiRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface UiElementNode {
+  id: string;
+  name: string;
+  control_type: string;
+  bounds: UiRect;
+  enabled: boolean;
+  interactive: boolean;
+}
+
+export interface UiTreeSnapshot {
+  window_title: string;
+  process_hint: string;
+  elements: UiElementNode[];
+  truncated: boolean;
+  source: string;
+}
+
+export interface ScreenInspection {
+  screen: ScreenSnapshot;
+  ui: UiTreeSnapshot;
+  element_count: number;
+  interactive_count: number;
+  privacy_status_mn: string;
+}
+
+export type StepPhase = "observe" | "plan" | "risk_gate" | "act" | "verify";
+export type GoalRiskLevel = "low" | "medium" | "high";
+
+export interface GoalPendingApproval {
+  task_id: string;
+  step_index: number;
+  action_summary: string;
+  risk_level: GoalRiskLevel;
+  reason: string;
+}
+
+export interface PlannedStep {
+  index: number;
+  action_kind: string;
+  summary_mn: string;
+  target: string | null;
+  payload: string | null;
+  risk_level: GoalRiskLevel;
+  risk_reason_mn: string;
+}
+
+export interface AgentStepEvent {
+  task_id: string;
+  seq: number;
+  step_index: number;
+  phase: StepPhase;
+  phase_mn: string;
+  status: string;
+  status_mn: string;
+  summary_mn: string;
+  risk_level: GoalRiskLevel;
+  action_kind: string;
+  target: string | null;
+  payload: string | null;
+  dry_run: boolean;
+  timestamp: string;
+}
+
+export interface GoalRunResult {
+  task_id: string;
+  goal: string;
+  state: AgentState;
+  dry_run: boolean;
+  message_mn: string;
+  plan: PlannedStep[];
+  events: AgentStepEvent[];
+  pending_approval: GoalPendingApproval | null;
+}
+
+export interface GoalTaskState {
+  task_id: string | null;
+  goal: string | null;
+  state: AgentState;
+  dry_run: boolean;
+  message_mn: string;
+  plan: PlannedStep[];
+  events: AgentStepEvent[];
+  pending_approval: GoalPendingApproval | null;
+  next_step: number;
+}
