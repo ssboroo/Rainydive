@@ -1,3 +1,8 @@
+from torch.onnx import register_custom_op_symbolic,symbolic_helper
+@symbolic_helper.parse_args("v","i")
+def concat(g,items,dim):
+    return g.op("Concat",*symbolic_helper._unpack_list(items),axis_i=dim)
+register_custom_op_symbolic("aten::cat",concat,17)
 import torch
 from transformers import MoonshineForConditionalGeneration
 from onnxruntime.quantization import quantize_dynamic, QuantType

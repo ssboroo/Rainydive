@@ -17,6 +17,7 @@ jobs:
         run: |
           set -eu
           mkdir moon
+          curl -fsSL --retry 3 https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/resolve/ff1ac5bca8ef11e90662b879aa923979e0bd277b/voxceleb_resnet34.onnx -o speaker.onnx
           for file in config.json generation_config.json model.safetensors mn_bpe.model README.md; do
             curl -fsSL --retry 3 "https://huggingface.co/orgilj/moonshine-mn/resolve/4faddc4f00965a6f2d39209e89db5394ccd3fa10/$file" -o moon/$file
           done
@@ -40,5 +41,6 @@ jobs:
           name: engines
           path: |
             moon/
+            speaker.onnx
             mn-whisper-small/
             mn-whisper-base/
