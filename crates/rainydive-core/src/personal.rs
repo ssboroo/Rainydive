@@ -59,6 +59,21 @@ pub struct AppSettings {
     pub cloud_llm_provider: CloudLlmProvider,
     pub step_budget: usize,
     pub emergency_hotkey: String,
+    /// Spoken Mongolian confirmations (SAPI5 on Windows).
+    #[serde(default = "default_true")]
+    pub tts_enabled: bool,
+    #[serde(default = "default_tts_volume")]
+    pub tts_volume: u8,
+    #[serde(default)]
+    pub tts_rate: i8,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tts_volume() -> u8 {
+    90
 }
 
 impl Default for AppSettings {
@@ -73,6 +88,9 @@ impl Default for AppSettings {
             cloud_llm_provider: CloudLlmProvider::Gemini,
             step_budget: 12,
             emergency_hotkey: "Ctrl+Alt+Pause".to_string(),
+            tts_enabled: true,
+            tts_volume: 90,
+            tts_rate: 0,
         }
     }
 }

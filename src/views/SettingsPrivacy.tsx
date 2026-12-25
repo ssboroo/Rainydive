@@ -8,12 +8,15 @@ import {
   Mic,
   Phone,
   Power,
+  Volume2,
+  Sparkles,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { RainyLogo } from "../components/RainyLogo";
 import { bridge } from "../lib/bridge";
 import type {
+  VoicePrefs,
   AppSettings,
   AppStateSnapshot,
   AudioDeviceInfo,
@@ -28,6 +31,7 @@ interface SettingsPrivacyProps {
   onSaveSettings: (s: AppSettings) => Promise<void>;
   onSaveApiKey: (provider: string, key: string) => Promise<void>;
   onClearApiKeys: () => Promise<void>;
+  onReopenOnboarding?: () => void;
 }
 
 const PROVIDERS = [
@@ -42,6 +46,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   onSaveSettings,
   onSaveApiKey,
   onClearApiKeys,
+  onReopenOnboarding,
 }) => {
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -51,6 +56,12 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [autostart, setAutostart] = useState<boolean>(false);
+  const [voice, setVoice] = useState<VoicePrefs>({
+    tts_enabled: true,
+    tts_volume: 90,
+    wake_word_enabled: settings.wake_word_enabled,
+  });
+  const [speakNote, setSpeakNote] = useState<string | null>(null);
 
   useEffect(() => {
     let unsubProgress: (() => void) | undefined;
@@ -58,7 +69,9 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       bridge.listAudioDevices(),
       bridge.getModels(),
       bridge.getAutostart(),
-    ]).then(([devs, mods, auto]) => {
+      bridge.getVoicePrefs(),
+    ]).then(([devs, mods, auto, prefs]) => {
+      setVoice(prefs);
       setDevices(devs);
       if (!selectedMic) {
         const def = devs.find((d) => d.is_default) ?? devs[0];
@@ -104,11 +117,23 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     setAutostart(next);
   };
 
+
+  const saveVoice = async (next: VoicePrefs) => {
+    const saved = await bridge.setVoicePrefs(next);
+    setVoice(saved);
+  };
+
+  const handleSpeakTest = async () => {
+    const ok = await bridge.speakTest();
+    setSpeakNote(ok ? "«Сайн байна уу, би Рэйни байна.»" : "Дуут хариу дуугүй байна");
+    setTimeout(() => setSpeakNote(null), 2500);
+  };
+
   const isOffline = settings.mode === "offline";
   const meterPct = Math.min(100, Math.round(state.audio_level.rms * 320));
 
   return (
-    <div className="h-full overflow-y-auto px-5 py-3.5 space-y-3">
+    <div className="h-full overflow-y-auto px-5 py-2.5 space-y-2.5">
       {/* Row 1: Offline Privacy Shield */}
       <div className="studio-surface rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
@@ -241,7 +266,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
         </div>
 
         {/* System, Auto-Start & Global Hotkeys */}
-        <div className="lg:col-span-5 studio-surface rounded-2xl p-4 flex flex-col justify-between space-y-2.5">
+        <div className="lg:col-span-5 studio-surface rounded-2xl p-3.5 flex flex-col justify-between space-y-2">
           <div className="space-y-2.5">
             <div className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#1764FF]" />
@@ -251,7 +276,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             <button
               type="button"
               onClick={() => void handleToggleAutostart()}
-              className="w-full px-3 py-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] flex items-center justify-between gap-2 hover:border-[#1764FF]/35 transition"
+              className="w-full px-3 py-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] flex items-center justify-between gap-2 hover:border-[#1764FF]/35 transition"
             >
               <div className="flex items-center gap-2 text-left">
                 <Power className="w-3.5 h-3.5 text-[#1764FF]" />
@@ -269,13 +294,13 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </button>
 
             <div className="grid grid-cols-2 gap-2">
-              <div className="p-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
+              <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
                 <div className="text-[10.5px] text-[#8E8E93]">Дуудах товч</div>
                 <kbd className="inline-block mt-1 px-2 py-0.5 rounded-md bg-white border border-[#111827]/10 text-[11px] font-mono font-semibold text-[#1764FF]">
                   Alt+Space
                 </kbd>
               </div>
-              <div className="p-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
+              <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
                 <div className="text-[10.5px] text-[#8E8E93]">Яаралтай зогсоох</div>
                 <kbd className="inline-block mt-1 px-2 py-0.5 rounded-md bg-white border border-rose-500/20 text-[11px] font-mono font-semibold text-rose-600">
                   Ctrl+Alt+Pause
@@ -284,9 +309,62 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-[#111827]/[0.06] flex items-center justify-between text-[11px]">
+            <div className="space-y-1.5">
+              <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] flex items-center justify-between gap-1.5">
+                <span className="flex items-center gap-1.5 min-w-0 text-left">
+                  <Volume2 className="w-3.5 h-3.5 text-[#1764FF] shrink-0" />
+                  <span className="text-[11.5px] font-medium text-[#111827] whitespace-nowrap">Дуут хариу (TTS)</span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleSpeakTest()}
+                    className="px-1.5 py-0.5 rounded-md bg-white border border-[#1764FF]/25 text-[10px] font-semibold text-[#1764FF] hover:bg-[#1764FF]/10 transition"
+                  >
+                    Турших
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Дуут хариу"
+                    aria-pressed={voice.tts_enabled}
+                    onClick={() => void saveVoice({ ...voice, tts_enabled: !voice.tts_enabled })}
+                    className={`w-8 h-[18px] rounded-full p-0.5 transition flex items-center ${
+                      voice.tts_enabled ? "bg-[#1764FF] justify-end" : "bg-[#111827]/15 justify-start"
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-white shadow-sm" />
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void saveVoice({ ...voice, wake_word_enabled: !voice.wake_word_enabled })}
+                aria-pressed={voice.wake_word_enabled}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] flex items-center justify-between gap-1.5 hover:border-[#1764FF]/35 transition"
+              >
+                <span className="flex items-center gap-1.5 min-w-0 text-left">
+                  <Sparkles className="w-3.5 h-3.5 text-[#1764FF] shrink-0" />
+                  <span className="text-[11.5px] font-medium text-[#111827] whitespace-nowrap">«Рэйни» дуудах үгээр сэрээх</span>
+                </span>
+                <span
+                  className={`w-8 h-[18px] rounded-full p-0.5 transition flex items-center shrink-0 ${
+                    voice.wake_word_enabled ? "bg-[#1764FF] justify-end" : "bg-[#111827]/15 justify-start"
+                  }`}
+                >
+                  <span className="w-3.5 h-3.5 rounded-full bg-white shadow-sm" />
+                </span>
+              </button>
+            </div>
+            {speakNote && <div className="text-[10.5px] text-[#1764FF]">{speakNote}</div>}
+          <div className="pt-1.5 border-t border-[#111827]/[0.06] flex items-center justify-between text-[11px]">
             <span className="text-[#8E8E93]">System Tray · Named Mutex</span>
-            <span className="text-emerald-700 font-medium">Идэвхтэй</span>
+            <button
+              type="button"
+              onClick={() => onReopenOnboarding?.()}
+              className="text-[11px] font-medium text-[#1764FF] hover:underline"
+            >
+              Анхны тохиргоог дахин нээх
+            </button>
           </div>
         </div>
       </div>

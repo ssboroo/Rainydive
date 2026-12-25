@@ -7,7 +7,7 @@ use rainydive_core::{
     CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, WindowCommand, ModelInfo,
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
-    SecretStore, VoiceProfile,
+    SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
@@ -17,7 +17,9 @@ use rainydive_windows::{
     hotkey::HotkeyListener,
     single_instance::SingleInstanceGuard,
     window::{apply_window_command, snap_foreground_window, SnapSide},
+    tts::{TtsConfig, TtsSpeaker},
 };
+use std::sync::mpsc;
 use serde::{Deserialize, Serialize};
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -61,6 +63,8 @@ pub struct SharedState {
     pub audio_status_mn: Mutex<String>,
     pub selected_audio_device: Mutex<Option<String>>,
     pub capture: Mutex<Option<AudioCaptureHandle>>,
+    pub tts: TtsSpeaker,
+    pub voice_tx: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
     _hotkey: Mutex<Option<HotkeyListener>>,
     _single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
@@ -78,6 +82,11 @@ impl SharedState {
             ..Default::default()
         };
         let engine = AgentEngine::new(stop.clone(), config);
+        let tts = TtsSpeaker::new(TtsConfig {
+            enabled: settings.tts_enabled,
+            rate: settings.tts_rate,
+            volume: settings.tts_volume,
+        });
 
         Self {
             engine: Mutex::new(engine),
@@ -90,6 +99,8 @@ impl SharedState {
             audio_status_mn: Mutex::new("Микрофон бэлэн".to_string()),
             selected_audio_device: Mutex::new(None),
             capture: Mutex::new(None),
+            tts,
+            voice_tx: Mutex::new(None),
             _hotkey: Mutex::new(None),
             _single_instance: Mutex::new(None),
         }
@@ -159,11 +170,20 @@ fn run_command(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<RouteResult, String> {
+    execute_command(&command, &app, &state)
+}
+
+/// Shared intent/agent command handler used by typed commands and the live voice loop.
+fn execute_command(
+    command: &str,
+    app: &AppHandle,
+    state: &SharedState,
+) -> Result<RouteResult, String> {
     let settings = state.personal.load_settings();
     let phrases = state.personal.load_phrases();
     let mut result = {
         let mut engine = state.engine.lock().unwrap();
-        engine.submit_command(&command, &settings.mode, &phrases)
+        engine.submit_command(command, &settings.mode, &phrases)
     };
 
     if result.executed_offline && result.pending_approval.is_none() {
@@ -220,8 +240,8 @@ fn run_command(
         }
     }
 
-    emit_journal(&app, &result.journal_entry);
-    emit_state(&app, &state);
+    emit_journal(app, &result.journal_entry);
+    emit_state(app, state);
     Ok(result)
 }
 
@@ -264,6 +284,224 @@ fn reset_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> A
     snap
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+struct VoiceTranscriptEvent {
+    text: String,
+    wake_matched: bool,
+    source: String,
+}
+
+fn emit_voice_state(app: &AppHandle, state: &str) {
+    let _ = app.emit("rainydive://voice-state", state);
+}
+
+fn set_audio_status(app: &AppHandle, state: &SharedState, message: &str) {
+    if let Ok(mut guard) = state.audio_status_mn.lock() {
+        *guard = message.to_string();
+    }
+    emit_state(app, state);
+}
+
+fn model_filename(model: &OfflineSpeechModel) -> &'static str {
+    match model {
+        OfflineSpeechModel::MoonshineMnExperimental => "moonshine-mn.onnx",
+        OfflineSpeechModel::WhisperMn => "rainy-mn.bin",
+    }
+}
+
+/// Start the background worker that turns completed VAD speech segments into commands.
+fn ensure_voice_worker(app: &AppHandle, state: &Arc<SharedState>) -> mpsc::Sender<Vec<f32>> {
+    let mut slot = state.voice_tx.lock().unwrap();
+    if let Some(tx) = slot.as_ref() {
+        return tx.clone();
+    }
+    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+    let app_worker = app.clone();
+    let state_worker = Arc::clone(state);
+    let _ = std::thread::Builder::new()
+        .name("rainydive-voice".into())
+        .spawn(move || {
+            while let Ok(pcm) = rx.recv() {
+                process_speech_segment(&app_worker, &state_worker, pcm);
+            }
+        });
+    *slot = Some(tx.clone());
+    tx
+}
+
+fn finish_voice_turn(app: &AppHandle, state: &SharedState) {
+    let listening = *state.listening.lock().unwrap();
+    emit_voice_state(app, if listening { "listening" } else { "idle" });
+}
+
+/// End-to-end live voice loop for one completed 16 kHz mono speech segment.
+fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f32>) {
+    if !*state.listening.lock().unwrap() || state.stop.is_stopped() || pcm.len() < 3_200 {
+        return;
+    }
+    emit_voice_state(app, "transcribing");
+
+    let settings = state.personal.load_settings();
+    let filename = model_filename(&settings.offline_speech_model);
+    let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
+    let model_installed = state
+        .models
+        .list_models()
+        .iter()
+        .any(|m| m.filename == filename && m.installed);
+
+    if !runner.sidecar_available() {
+        set_audio_status(
+            app,
+            state,
+            "Офлайн яриа танигч (rainydive-speech) суугаагүй байна. Текстээр команд өгөх боломжтой.",
+        );
+        finish_voice_turn(app, state);
+        return;
+    }
+    if !model_installed {
+        set_audio_status(
+            app,
+            state,
+            &format!(
+                "Офлайн монгол загвар ({}) суугаагүй байна. Тохиргооноос 1 товшилтоор татна уу.",
+                filename
+            ),
+        );
+        finish_voice_turn(app, state);
+        return;
+    }
+
+    let wav_path = std::env::temp_dir().join(format!(
+        "rainydive-voice-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    if fs::write(&wav_path, encode_wav_16k_mono(&pcm)).is_err() {
+        set_audio_status(app, state, "Ярианы түр файлыг бичиж чадсангүй.");
+        finish_voice_turn(app, state);
+        return;
+    }
+
+    let token = state.stop.token();
+    // Transcribe without the gate first so the UI can report whether «Рэйни» was heard.
+    let transcript = runner.transcribe_wav(&wav_path, filename, false, &token);
+    let _ = fs::remove_file(&wav_path);
+
+    let transcript = match transcript {
+        Ok(t) => t,
+        Err(err) => {
+            set_audio_status(app, state, &err.to_string());
+            finish_voice_turn(app, state);
+            return;
+        }
+    };
+    if token.is_cancelled() {
+        finish_voice_turn(app, state);
+        return;
+    }
+
+    let gated = OfflineSpeechRunner::gate_transcript(&transcript.raw_text, settings.wake_word_enabled);
+    let _ = app.emit(
+        "rainydive://transcript",
+        VoiceTranscriptEvent {
+            text: transcript.raw_text.clone(),
+            wake_matched: gated.wake_word_matched,
+            source: "offline".to_string(),
+        },
+    );
+
+    let Some(command) = gated.command_text.filter(|c| !c.trim().is_empty()) else {
+        if settings.wake_word_enabled && !gated.wake_word_matched && !transcript.raw_text.is_empty() {
+            set_audio_status(app, state, "«Рэйни» гэж дуудаад командаа хэлнэ үү.");
+        }
+        finish_voice_turn(app, state);
+        return;
+    };
+
+    match execute_command(&command, app, state) {
+        Ok(result) => {
+            if settings.tts_enabled {
+                let reply = if result.pending_approval.is_some() {
+                    "Энэ үйлдэлд таны зөвшөөрөл шаардлагатай.".to_string()
+                } else if result.message_mn.trim().is_empty() {
+                    "Гүйцэтгэлээ.".to_string()
+                } else {
+                    result.message_mn.clone()
+                };
+                state.tts.speak(&reply, &token);
+            }
+        }
+        Err(err) => {
+            set_audio_status(app, state, &err);
+            if settings.tts_enabled {
+                state.tts.speak("Уучлаарай, командыг гүйцэтгэж чадсангүй.", &token);
+            }
+        }
+    }
+    finish_voice_turn(app, state);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoicePrefs {
+    pub tts_enabled: bool,
+    pub tts_volume: u8,
+    pub wake_word_enabled: bool,
+}
+
+fn voice_prefs_of(state: &SharedState) -> VoicePrefs {
+    let settings = state.personal.load_settings();
+    VoicePrefs {
+        tts_enabled: settings.tts_enabled,
+        tts_volume: settings.tts_volume.min(100),
+        wake_word_enabled: settings.wake_word_enabled,
+    }
+}
+
+#[tauri::command]
+fn get_voice_prefs(state: State<'_, Arc<SharedState>>) -> VoicePrefs {
+    voice_prefs_of(&state)
+}
+
+#[tauri::command]
+fn set_voice_prefs(
+    tts_enabled: bool,
+    tts_volume: u8,
+    wake_word_enabled: bool,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<VoicePrefs, String> {
+    let mut settings = state.personal.load_settings();
+    settings.tts_enabled = tts_enabled;
+    settings.tts_volume = tts_volume.min(100);
+    settings.wake_word_enabled = wake_word_enabled;
+    state
+        .personal
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    let mut cfg = state.tts.config();
+    cfg.enabled = settings.tts_enabled;
+    cfg.volume = settings.tts_volume;
+    cfg.rate = settings.tts_rate;
+    state.tts.set_config(cfg);
+    emit_state(&app, &state);
+    Ok(voice_prefs_of(&state))
+}
+
+#[tauri::command]
+fn speak_test(state: State<'_, Arc<SharedState>>) -> Result<bool, String> {
+    if state.stop.is_stopped() {
+        return Err("Яаралтай зогсоолт идэвхтэй байна.".to_string());
+    }
+    Ok(state
+        .tts
+        .speak_preview("Сайн байна уу, би Рэйни байна.", &state.stop.token()))
+}
+
 #[tauri::command]
 fn toggle_listening(
     enabled: bool,
@@ -282,6 +520,7 @@ fn toggle_listening(
         let preferred = state.selected_audio_device.lock().unwrap().clone();
         let app_for_lvl = app.clone();
         let state_for_lvl = Arc::clone(&state);
+        let voice_tx = ensure_voice_worker(&app, &state);
 
         match AudioCaptureHandle::start(
             preferred.as_deref(),
@@ -292,8 +531,9 @@ fn toggle_listening(
                 }
                 let _ = app_for_lvl.emit("rainydive://audio-level", level);
             },
-            move |_pcm_16k| {
-                // Speech segment ready for offline sidecar ASR when rainydive-speech is installed.
+            move |pcm_16k| {
+                // Hand the completed VAD segment to the voice worker; never block the audio thread.
+                let _ = voice_tx.send(pcm_16k);
             },
         ) {
             Ok(handle) => {
@@ -301,6 +541,7 @@ fn toggle_listening(
                     format!("Идэвхтэй: {}", handle.device_name);
                 *state.capture.lock().unwrap() = Some(handle);
                 *state.listening.lock().unwrap() = true;
+                emit_voice_state(&app, "listening");
             }
             Err(err) => {
                 *state.audio_status_mn.lock().unwrap() = err.to_string();
@@ -313,6 +554,7 @@ fn toggle_listening(
         *state.listening.lock().unwrap() = false;
         *state.audio_level.lock().unwrap() = AudioLevel::default();
         *state.audio_status_mn.lock().unwrap() = "Түр зогссон".to_string();
+        emit_voice_state(&app, "idle");
         let _ = app.emit("rainydive://audio-level", AudioLevel::default());
     }
 
@@ -933,6 +1175,9 @@ pub fn run() {
             approve_agent_step,
             reject_agent_step,
             get_agent_state,
+            get_voice_prefs,
+            set_voice_prefs,
+            speak_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");

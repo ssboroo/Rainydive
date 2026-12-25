@@ -379,6 +379,31 @@ impl OfflineSpeechRunner {
     }
 }
 
+
+/// Encode 16 kHz mono f32 PCM (-1.0..=1.0) as a 16-bit PCM WAV byte buffer.
+pub fn encode_wav_16k_mono(samples: &[f32]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&16_000u32.to_le_bytes());
+    out.extend_from_slice(&(16_000u32 * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +468,16 @@ mod tests {
         let ignored = OfflineSpeechRunner::gate_transcript("Excel нэгтгэ", true);
         assert!(!ignored.wake_word_matched);
         assert_eq!(ignored.command_text, None);
+    }
+
+    #[test]
+    fn encodes_16k_mono_wav_header() {
+        let wav = encode_wav_16k_mono(&[0.0, 0.5, -1.0, 2.0]);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 8);
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(i16::from_le_bytes(wav[48..50].try_into().unwrap()), -i16::MAX);
+        assert_eq!(i16::from_le_bytes(wav[50..52].try_into().unwrap()), i16::MAX);
     }
 }

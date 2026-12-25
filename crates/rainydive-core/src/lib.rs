@@ -21,5 +21,5 @@ pub use personal::{
 pub use secret::SecretStore;
 pub use speech::{
     compute_sha256, verify_sha256, DownloadProgress, ModelInfo, ModelManager, OfflineSpeechRunner,
-    SpeechError, SpeechTranscript,
+    SpeechError, SpeechTranscript, encode_wav_16k_mono,
 };

@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { MainCard } from "./components/MainCard";
+import { isOnboardingDone, resetOnboarding } from "./components/OnboardingOverlay";
 import { MinimizedPill } from "./components/MinimizedPill";
 import { RainyLogo, RainyWordmark } from "./components/RainyLogo";
 import { bridge, isTauriRuntime } from "./lib/bridge";
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
   const [phrases, setPhrases] = useState<CustomPhrase[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [lastResult, setLastResult] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !isOnboardingDone());
 
   useEffect(() => {
     let unsubState: (() => void) | undefined;
@@ -100,11 +102,19 @@ export const App: React.FC = () => {
       unsubWindow = u;
     });
 
+    let unsubTranscript: (() => void) | undefined;
+    void bridge.subscribeTranscript((ev) => {
+      if (ev.text.trim()) setLastResult(ev.text);
+    }).then((u) => {
+      unsubTranscript = u;
+    });
+
     return () => {
       unsubState?.();
       unsubJournal?.();
       unsubAudio?.();
       unsubWindow?.();
+      unsubTranscript?.();
     };
   }, []);
 
@@ -227,6 +237,8 @@ export const App: React.FC = () => {
             await bridge.resetEmergencyStop();
             await refreshAll();
           }}
+          onboardingOpen={onboardingOpen}
+          onOnboardingFinish={() => setOnboardingOpen(false)}
         />
       </div>
     );
@@ -335,6 +347,12 @@ export const App: React.FC = () => {
               onClearApiKeys={async () => {
                 await bridge.clearApiKeys();
                 await refreshAll();
+              }}
+              onReopenOnboarding={() => {
+                resetOnboarding();
+                setOnboardingOpen(true);
+                setWindowMode("card");
+                window.location.hash = "card";
               }}
             />
           )}

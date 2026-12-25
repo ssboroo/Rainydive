@@ -108,6 +108,23 @@ export interface AppSettings {
   cloud_llm_provider: CloudLlmProvider;
   step_budget: number;
   emergency_hotkey: string;
+  tts_enabled?: boolean;
+  tts_volume?: number;
+  tts_rate?: number;
+}
+
+export interface VoicePrefs {
+  tts_enabled: boolean;
+  tts_volume: number;
+  wake_word_enabled: boolean;
+}
+
+export type VoiceState = "idle" | "listening" | "transcribing";
+
+export interface TranscriptEvent {
+  text: string;
+  wake_matched: boolean;
+  source: string;
 }
 
 export interface CustomPhrase {

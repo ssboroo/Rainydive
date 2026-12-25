@@ -23,6 +23,9 @@ import type {
   ScreenInspection,
   StepPhase,
   UiElementNode,
+  VoicePrefs,
+  VoiceState,
+  TranscriptEvent,
 } from "./types";
 
 declare global {
@@ -101,6 +104,8 @@ let simJournal: JournalEntry[] = [
     dry_run: false,
   },
 ];
+
+let simVoicePrefs: VoicePrefs = { tts_enabled: true, tts_volume: 90, wake_word_enabled: true };
 
 let simState: AppStateSnapshot = {
   agent_state: "ready",
@@ -1034,6 +1039,49 @@ export const bridge = {
     if (isTauriRuntime()) {
       const { listen } = await import("@tauri-apps/api/event");
       return listen<DownloadProgress>("rainydive://model-progress", (e) => cb(e.payload));
+    }
+    return () => {};
+  },
+
+  async getVoicePrefs(): Promise<VoicePrefs> {
+    if (isTauriRuntime()) return tauriInvoke("get_voice_prefs");
+    return { ...simVoicePrefs };
+  },
+
+  async setVoicePrefs(prefs: VoicePrefs): Promise<VoicePrefs> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("set_voice_prefs", {
+        ttsEnabled: prefs.tts_enabled,
+        ttsVolume: prefs.tts_volume,
+        wakeWordEnabled: prefs.wake_word_enabled,
+      });
+    }
+    simVoicePrefs = {
+      tts_enabled: prefs.tts_enabled,
+      tts_volume: Math.max(0, Math.min(100, Math.round(prefs.tts_volume))),
+      wake_word_enabled: prefs.wake_word_enabled,
+    };
+    simState = { ...simState, wake_word_enabled: simVoicePrefs.wake_word_enabled };
+    return { ...simVoicePrefs };
+  },
+
+  async speakTest(): Promise<boolean> {
+    if (isTauriRuntime()) return tauriInvoke("speak_test");
+    return simVoicePrefs.tts_volume > 0;
+  },
+
+  async subscribeVoiceState(cb: (state: VoiceState) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<VoiceState>("rainydive://voice-state", (e) => cb(e.payload));
+    }
+    return () => {};
+  },
+
+  async subscribeTranscript(cb: (event: TranscriptEvent) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<TranscriptEvent>("rainydive://transcript", (e) => cb(e.payload));
     }
     return () => {};
   },

@@ -15,6 +15,7 @@ import {
 import type { AppStateSnapshot, GoalTaskState } from "../lib/types";
 import { RainyLogo, RainyWordmark } from "./RainyLogo";
 import { Waveform } from "./Waveform";
+import { OnboardingOverlay } from "./OnboardingOverlay";
 
 interface MainCardProps {
   state: AppStateSnapshot;
@@ -30,6 +31,8 @@ interface MainCardProps {
   onCancelApproval: () => Promise<void>;
   onEmergencyStop: () => Promise<void>;
   onResetStop: () => Promise<void>;
+  onboardingOpen?: boolean;
+  onOnboardingFinish?: () => void;
 }
 
 /**
@@ -49,6 +52,8 @@ export const MainCard: React.FC<MainCardProps> = ({
   onCancelApproval,
   onEmergencyStop,
   onResetStop,
+  onboardingOpen = false,
+  onOnboardingFinish,
 }) => {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -317,6 +322,9 @@ export const MainCard: React.FC<MainCardProps> = ({
           <Settings className="w-5 h-5 stroke-[1.9]" />
         </button>
       </div>
+      {onboardingOpen && (
+        <OnboardingOverlay state={state} onFinish={() => onOnboardingFinish?.()} />
+      )}
     </div>
   );
 };
