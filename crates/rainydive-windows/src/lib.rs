@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod autostart;
 pub mod control;
 pub mod grid;
 pub mod hotkey;

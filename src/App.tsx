@@ -62,6 +62,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     let unsubState: (() => void) | undefined;
     let unsubJournal: (() => void) | undefined;
+    let unsubAudio: (() => void) | undefined;
+    let unsubWindow: (() => void) | undefined;
 
     void Promise.all([
       bridge.getAppState(),
@@ -86,9 +88,23 @@ export const App: React.FC = () => {
         unsubJournal = u;
       });
 
+    void bridge.subscribeAudioLevel((level) => {
+      setState((prev) => (prev ? { ...prev, audio_level: level } : prev));
+    }).then((u) => {
+      unsubAudio = u;
+    });
+    void bridge.subscribeWindowMode((mode) => {
+      setWindowMode(mode);
+      window.location.hash = mode;
+    }).then((u) => {
+      unsubWindow = u;
+    });
+
     return () => {
       unsubState?.();
       unsubJournal?.();
+      unsubAudio?.();
+      unsubWindow?.();
     };
   }, []);
 
@@ -145,6 +161,7 @@ export const App: React.FC = () => {
       >
         <MinimizedPill
           listening={state.listening || !state.emergency_stopped}
+          bars={state.audio_level.bars}
           onExpandToCard={() => {
             setWindowMode("card");
             window.location.hash = "card";

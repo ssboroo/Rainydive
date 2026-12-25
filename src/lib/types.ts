@@ -52,6 +52,32 @@ export interface AudioLevel {
   rms: number;
   db: number;
   speech_detected: boolean;
+  bars: number[];
+}
+
+export interface AudioDeviceInfo {
+  name: string;
+  is_default: boolean;
+}
+
+export interface ModelInfo {
+  id: string;
+  name_mn: string;
+  filename: string;
+  installed: boolean;
+  size_bytes: number;
+  expected_sha256: string;
+  download_url: string;
+  experimental: boolean;
+  note_mn: string;
+  path: string;
+}
+
+export interface DownloadProgress {
+  model_id: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number;
 }
 
 export interface AppStateSnapshot {
@@ -68,6 +94,8 @@ export interface AppStateSnapshot {
   secret_protection: string;
   voice_profile: VoiceProfile;
   audio_level: AudioLevel;
+  audio_status_mn: string;
+  selected_audio_device: string | null;
 }
 
 export interface AppSettings {

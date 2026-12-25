@@ -5,6 +5,7 @@ import { Waveform } from "./Waveform";
 
 interface MinimizedPillProps {
   listening: boolean;
+  bars?: number[];
   onExpandToCard: () => void;
   onToggleListen: (e: React.MouseEvent) => void;
 }
@@ -14,6 +15,7 @@ interface MinimizedPillProps {
  */
 export const MinimizedPill: React.FC<MinimizedPillProps> = ({
   listening,
+  bars,
   onExpandToCard,
   onToggleListen,
 }) => {
@@ -37,7 +39,7 @@ export const MinimizedPill: React.FC<MinimizedPillProps> = ({
 
       {/* Center: Horizontal cyan/blue waveform */}
       <div className="flex-1 flex items-center justify-center overflow-hidden">
-        <Waveform active={listening} compact />
+        <Waveform active={listening} compact bars={bars} />
       </div>
 
       {/* Right: White Pause / Play button */}

@@ -4,6 +4,7 @@ pub mod excel;
 pub mod intent;
 pub mod personal;
 pub mod secret;
+pub mod speech;
 
 pub use agent::{
     AgentEngine, AgentState, CancelToken, EmergencyStop, JournalEntry, PendingApproval, RiskLevel,
@@ -16,3 +17,7 @@ pub use personal::{
     OperatingMode, PersonalStore, VoiceProfile,
 };
 pub use secret::SecretStore;
+pub use speech::{
+    compute_sha256, verify_sha256, DownloadProgress, ModelInfo, ModelManager, OfflineSpeechRunner,
+    SpeechError, SpeechTranscript,
+};

@@ -3,12 +3,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rainydive_core::{
-    merge_excel_files as core_merge_excel_files, AgentEngine, AgentState, AppSettings, CustomPhrase, EmergencyStop,
-    ExcelMergeSummary, FileCategory, Intent, JournalEntry, OperatingMode, PendingApproval,
-    PersonalStore, RouteResult, SafetyConfig, SecretStore, VoiceProfile,
+    merge_excel_files as core_merge_excel_files, AgentEngine, AgentState, AppSettings,
+    CustomPhrase, EmergencyStop, ExcelMergeSummary, FileCategory, Intent, JournalEntry, ModelInfo,
+    ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
+    SecretStore, VoiceProfile,
 };
 use rainydive_windows::{
-    audio::AudioLevel,
+    audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
+    autostart::{is_autostart_enabled, set_autostart_enabled},
     control::{click_at, dictate_unicode, launch_app},
     grid::cell_center,
     hotkey::HotkeyListener,
@@ -16,7 +18,9 @@ use rainydive_windows::{
     window::apply_window_command,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Size, State, WebviewWindow};
+use tauri::menu::MenuBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WebviewWindow};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppStateSnapshot {
@@ -33,6 +37,8 @@ pub struct AppStateSnapshot {
     pub secret_protection: String,
     pub voice_profile: VoiceProfile,
     pub audio_level: AudioLevel,
+    pub audio_status_mn: String,
+    pub selected_audio_device: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,8 +54,12 @@ pub struct SharedState {
     pub stop: EmergencyStop,
     pub personal: PersonalStore,
     pub secrets: SecretStore,
+    pub models: ModelManager,
     pub listening: Mutex<bool>,
     pub audio_level: Mutex<AudioLevel>,
+    pub audio_status_mn: Mutex<String>,
+    pub selected_audio_device: Mutex<Option<String>>,
+    pub capture: Mutex<Option<AudioCaptureHandle>>,
     _hotkey: Mutex<Option<HotkeyListener>>,
     _single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
@@ -58,6 +68,7 @@ impl SharedState {
     pub fn new(data_dir: PathBuf) -> Self {
         let personal = PersonalStore::new(data_dir.join("personal"));
         let secrets = SecretStore::new(data_dir.join("vault.dat"));
+        let models = ModelManager::new(ModelManager::default_dir());
         let settings = personal.load_settings();
         let stop = EmergencyStop::new();
         let config = SafetyConfig {
@@ -72,12 +83,12 @@ impl SharedState {
             stop,
             personal,
             secrets,
+            models,
             listening: Mutex::new(false),
-            audio_level: Mutex::new(AudioLevel {
-                rms: 0.0,
-                db: -96.0,
-                speech_detected: false,
-            }),
+            audio_level: Mutex::new(AudioLevel::default()),
+            audio_status_mn: Mutex::new("Микрофон бэлэн".to_string()),
+            selected_audio_device: Mutex::new(None),
+            capture: Mutex::new(None),
             _hotkey: Mutex::new(None),
             _single_instance: Mutex::new(None),
         }
@@ -88,6 +99,8 @@ impl SharedState {
         let engine = self.engine.lock().unwrap();
         let listening = *self.listening.lock().unwrap();
         let audio_level = self.audio_level.lock().unwrap().clone();
+        let audio_status_mn = self.audio_status_mn.lock().unwrap().clone();
+        let selected_audio_device = self.selected_audio_device.lock().unwrap().clone();
         let configured_providers = self.secrets.configured_providers().unwrap_or_default();
         let voice_profile = self.personal.load_voice_profile().unwrap_or_default();
 
@@ -105,6 +118,8 @@ impl SharedState {
             secret_protection: SecretStore::protection_label().to_string(),
             voice_profile,
             audio_level,
+            audio_status_mn,
+            selected_audio_device,
         }
     }
 }
@@ -115,6 +130,21 @@ fn emit_state(app: &AppHandle, state: &SharedState) {
 
 fn emit_journal(app: &AppHandle, entry: &JournalEntry) {
     let _ = app.emit("rainydive://journal", entry);
+}
+
+fn focus_window_in_mode(app: &AppHandle, mode: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        let size = match mode {
+            "pill" => LogicalSize::new(320.0, 60.0),
+            "settings" => LogicalSize::new(960.0, 640.0),
+            _ => LogicalSize::new(380.0, 420.0),
+        };
+        let _ = window.set_size(Size::Logical(size));
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = app.emit("rainydive://window-mode", mode);
+    }
 }
 
 #[tauri::command]
@@ -135,7 +165,6 @@ fn run_command(
         engine.submit_command(&command, &settings.mode, &phrases)
     };
 
-    // Execute safe deterministic offline OS actions when not in pending approval / clarify state.
     if result.executed_offline && result.pending_approval.is_none() {
         let token = state.stop.token();
         let dry_run = state.engine.lock().unwrap().config().dry_run;
@@ -193,7 +222,9 @@ fn cancel_action(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalE
 
 #[tauri::command]
 fn trigger_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalEntry {
+    *state.capture.lock().unwrap() = None;
     *state.listening.lock().unwrap() = false;
+    *state.audio_level.lock().unwrap() = AudioLevel::default();
     let entry = state.engine.lock().unwrap().trigger_emergency_stop();
     emit_journal(&app, &entry);
     emit_state(&app, &state);
@@ -211,23 +242,115 @@ fn reset_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> A
 #[tauri::command]
 fn toggle_listening(
     enabled: bool,
+    device_name: Option<String>,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> AppStateSnapshot {
     if state.stop.is_stopped() && enabled {
         state.engine.lock().unwrap().reset_emergency_stop();
     }
-    *state.listening.lock().unwrap() = enabled;
-    let level = AudioLevel {
-        rms: if enabled { 0.14 } else { 0.0 },
-        db: if enabled { -17.0 } else { -96.0 },
-        speech_detected: enabled,
-    };
-    *state.audio_level.lock().unwrap() = level.clone();
-    let _ = app.emit("rainydive://audio-level", level);
+    if let Some(ref dev) = device_name {
+        *state.selected_audio_device.lock().unwrap() = Some(dev.clone());
+    }
+
+    if enabled {
+        let preferred = state.selected_audio_device.lock().unwrap().clone();
+        let app_for_lvl = app.clone();
+        let state_for_lvl = Arc::clone(&state);
+
+        match AudioCaptureHandle::start(
+            preferred.as_deref(),
+            VadConfig::default(),
+            move |level| {
+                if let Ok(mut guard) = state_for_lvl.audio_level.lock() {
+                    *guard = level.clone();
+                }
+                let _ = app_for_lvl.emit("rainydive://audio-level", level);
+            },
+            move |_pcm_16k| {
+                // Speech segment ready for offline sidecar ASR when rainydive-speech is installed.
+            },
+        ) {
+            Ok(handle) => {
+                *state.audio_status_mn.lock().unwrap() =
+                    format!("Идэвхтэй: {}", handle.device_name);
+                *state.capture.lock().unwrap() = Some(handle);
+                *state.listening.lock().unwrap() = true;
+            }
+            Err(err) => {
+                *state.audio_status_mn.lock().unwrap() = err.to_string();
+                *state.capture.lock().unwrap() = None;
+                *state.listening.lock().unwrap() = false;
+            }
+        }
+    } else {
+        *state.capture.lock().unwrap() = None;
+        *state.listening.lock().unwrap() = false;
+        *state.audio_level.lock().unwrap() = AudioLevel::default();
+        *state.audio_status_mn.lock().unwrap() = "Түр зогссон".to_string();
+        let _ = app.emit("rainydive://audio-level", AudioLevel::default());
+    }
+
     let snap = state.snapshot();
     emit_state(&app, &state);
     snap
+}
+
+#[tauri::command]
+fn list_audio_devices() -> Vec<AudioDeviceInfo> {
+    list_input_devices()
+}
+
+#[tauri::command]
+fn get_models(state: State<'_, Arc<SharedState>>) -> Vec<ModelInfo> {
+    state.models.list_models()
+}
+
+#[tauri::command]
+fn download_model(
+    model_id: String,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<ModelInfo, String> {
+    let model = state
+        .models
+        .list_models()
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| format!("Загвар олдсонгүй: {}", model_id))?;
+
+    let token = state.stop.token();
+    let app_clone = app.clone();
+    state
+        .models
+        .install_model_from_url(
+            &model.id,
+            &model.filename,
+            &model.download_url,
+            &model.expected_sha256,
+            &token,
+            move |progress| {
+                let _ = app_clone.emit("rainydive://model-progress", progress);
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    state
+        .models
+        .list_models()
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| "Загвар суусан ч мэдээлэл олдсонгүй".to_string())
+}
+
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    is_autostart_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    set_autostart_enabled(enabled).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -433,14 +556,66 @@ pub fn run() {
     tauri::Builder::default()
         .manage(shared)
         .setup(move |app| {
-            let handle = app.handle().clone();
-            let st = Arc::clone(&shared_for_setup);
+            // 1. Build System Tray with Mongolian menu
+            let menu = MenuBuilder::new(app)
+                .text("tray_card", "Нээх (Минимал карт)")
+                .text("tray_pill", "Жижигрүүлэх (Рэйни капсул)")
+                .text("tray_settings", "Тохиргоо")
+                .separator()
+                .text("tray_stop", "Яаралтай зогсоох (Ctrl+Alt+Pause)")
+                .separator()
+                .text("tray_quit", "Гарах")
+                .build()?;
+
+            let st_menu = Arc::clone(&shared_for_setup);
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("RAINYDIVE — Монгол дуут туслах")
+                .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "tray_card" => focus_window_in_mode(app, "card"),
+                    "tray_pill" => focus_window_in_mode(app, "pill"),
+                    "tray_settings" => focus_window_in_mode(app, "settings"),
+                    "tray_stop" => {
+                        *st_menu.capture.lock().unwrap() = None;
+                        *st_menu.listening.lock().unwrap() = false;
+                        let entry = st_menu.engine.lock().unwrap().trigger_emergency_stop();
+                        let _ = app.emit("rainydive://journal", entry);
+                        let _ = app.emit("rainydive://state", st_menu.snapshot());
+                    }
+                    "tray_quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        focus_window_in_mode(tray.app_handle(), "card");
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
+
+            // 2. Start global hotkeys: Ctrl+Alt+Pause (Emergency Stop) + Alt+Space (Summon)
+            let handle_stop = app.handle().clone();
+            let handle_summon = app.handle().clone();
+            let st_stop = Arc::clone(&shared_for_setup);
             let listener = HotkeyListener::start(
-                st.stop.clone(),
+                st_stop.stop.clone(),
                 Arc::new(move || {
-                    let entry = st.engine.lock().unwrap().trigger_emergency_stop();
-                    let _ = handle.emit("rainydive://journal", entry);
-                    let _ = handle.emit("rainydive://state", st.snapshot());
+                    *st_stop.capture.lock().unwrap() = None;
+                    *st_stop.listening.lock().unwrap() = false;
+                    let entry = st_stop.engine.lock().unwrap().trigger_emergency_stop();
+                    let _ = handle_stop.emit("rainydive://journal", entry);
+                    let _ = handle_stop.emit("rainydive://state", st_stop.snapshot());
+                }),
+                Arc::new(move || {
+                    focus_window_in_mode(&handle_summon, "card");
                 }),
             );
             *shared_for_setup._hotkey.lock().unwrap() = Some(listener);
@@ -454,6 +629,11 @@ pub fn run() {
             trigger_emergency_stop,
             reset_emergency_stop,
             toggle_listening,
+            list_audio_devices,
+            get_models,
+            download_model,
+            get_autostart,
+            set_autostart,
             set_mode,
             set_dry_run,
             list_files,

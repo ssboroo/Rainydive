@@ -1,7 +1,26 @@
-import React, { useState } from "react";
-import { Cpu, KeyRound, Mail, Phone, ShieldCheck, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  KeyRound,
+  Mail,
+  Mic,
+  Phone,
+  Power,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { RainyLogo } from "../components/RainyLogo";
-import type { AppSettings, AppStateSnapshot, CloudSttProvider } from "../lib/types";
+import { bridge } from "../lib/bridge";
+import type {
+  AppSettings,
+  AppStateSnapshot,
+  AudioDeviceInfo,
+  CloudSttProvider,
+  DownloadProgress,
+  ModelInfo,
+} from "../lib/types";
 
 interface SettingsPrivacyProps {
   state: AppStateSnapshot;
@@ -26,6 +45,37 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
 }) => {
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
+  const [selectedMic, setSelectedMic] = useState<string>(state.selected_audio_device ?? "");
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [autostart, setAutostart] = useState<boolean>(false);
+
+  useEffect(() => {
+    let unsubProgress: (() => void) | undefined;
+    void Promise.all([
+      bridge.listAudioDevices(),
+      bridge.getModels(),
+      bridge.getAutostart(),
+    ]).then(([devs, mods, auto]) => {
+      setDevices(devs);
+      if (!selectedMic) {
+        const def = devs.find((d) => d.is_default) ?? devs[0];
+        if (def) setSelectedMic(def.name);
+      }
+      setModels(mods);
+      setAutostart(auto);
+    });
+
+    void bridge.subscribeModelProgress((p) => setProgress(p)).then((u) => {
+      unsubProgress = u;
+    });
+
+    return () => {
+      unsubProgress?.();
+    };
+  }, []);
 
   const handleSaveKey = async (provider: string) => {
     const val = (inputs[provider] ?? "").trim();
@@ -36,21 +86,40 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     setTimeout(() => setSavedNotice(null), 3000);
   };
 
+  const handleDownloadModel = async (modelId: string) => {
+    if (downloadingId) return;
+    setDownloadingId(modelId);
+    setProgress({ model_id: modelId, downloaded_bytes: 0, total_bytes: null, percent: 5 });
+    try {
+      const updated = await bridge.downloadModel(modelId, (p) => setProgress(p));
+      setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } finally {
+      setDownloadingId(null);
+      setProgress(null);
+    }
+  };
+
+  const handleToggleAutostart = async () => {
+    const next = await bridge.setAutostart(!autostart);
+    setAutostart(next);
+  };
+
   const isOffline = settings.mode === "offline";
+  const meterPct = Math.min(100, Math.round(state.audio_level.rms * 320));
 
   return (
     <div className="h-full overflow-y-auto px-5 py-3.5 space-y-3">
-      {/* Offline Privacy Shield */}
+      {/* Row 1: Offline Privacy Shield */}
       <div className="studio-surface rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-emerald-600" />
+          <div className="w-9 h-9 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4.5 h-4.5 text-emerald-600" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-[#111827]">Офлайн тэргүүн нууцлалын бамбай</h2>
-            <p className="text-xs text-[#8E8E93] mt-0.5 leading-relaxed">
+            <h2 className="text-[13px] font-semibold text-[#111827]">Офлайн тэргүүн нууцлалын бамбай</h2>
+            <p className="text-[11.5px] text-[#8E8E93] mt-0.5 leading-snug">
               Офлайн горимд ямар ч аудио, дэлгэцийн зураг эсвэл текст гадаад сервер рүү илгээгдэхгүй.
-              «Рэйни» сэрээх үг үргэлж эхлээд дотооддоо шүүгдэнэ.
+              «Рэйни» сэрээх үг эхлээд дотооддоо шүүгдэнэ.
             </p>
           </div>
         </div>
@@ -62,7 +131,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
               mode: isOffline ? "cloud_agent" : "offline",
             })
           }
-          className={`shrink-0 px-4 py-2 rounded-xl text-xs font-semibold border transition ${
+          className={`shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
             isOffline
               ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/25 hover:bg-emerald-500/15"
               : "bg-[#1764FF] text-white border-[#1764FF] hover:bg-[#1252D6]"
@@ -72,13 +141,163 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* DPAPI API Key Vault */}
+      {/* Row 2: Microphone & Offline ASR Model Manager + System & Hotkeys */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        {/* Microphone & Offline Models */}
+        <div className="lg:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mic className="w-4 h-4 text-[#1764FF]" />
+              <h3 className="text-[13px] font-semibold text-[#111827]">Микрофон ба Офлайн загвар</h3>
+            </div>
+            <span className="text-[10.5px] font-medium text-[#8E8E93]">
+              {state.audio_status_mn}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedMic}
+              onChange={(e) => {
+                setSelectedMic(e.target.value);
+                if (state.listening) {
+                  void bridge.toggleListening(true, e.target.value);
+                }
+              }}
+              className="flex-1 h-8 px-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            >
+              {devices.length === 0 ? (
+                <option value="">Микрофон олдсонгүй</option>
+              ) : (
+                devices.map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name} {d.is_default ? "(Үндсэн)" : ""}
+                  </option>
+                ))
+              )}
+            </select>
+            <div className="w-24 h-2 rounded-full bg-[#111827]/[0.07] overflow-hidden shrink-0" title="Шууд дууны түвшин">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#1764FF] to-[#38BDF8] transition-all duration-150"
+                style={{ width: `${Math.max(state.listening ? 18 : 6, meterPct)}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {models.map((m) => {
+              const isBusy = downloadingId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className="px-3 py-2 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06] flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[#111827] truncate">
+                        {m.filename}
+                      </span>
+                      {m.experimental ? (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700">
+                          Туршилтын
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#1764FF]/10 text-[#1764FF]">
+                          Whisper MN
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10.5px] text-[#8E8E93] truncate">{m.note_mn}</div>
+                    {isBusy && progress && (
+                      <div className="mt-1 h-1.5 w-full rounded-full bg-[#111827]/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#1764FF] transition-all"
+                          style={{ width: `${progress.percent}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {m.installed ? (
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 shrink-0">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Бэлэн</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(downloadingId)}
+                      onClick={() => void handleDownloadModel(m.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1764FF] text-white text-[11px] font-medium hover:bg-[#1252D6] disabled:opacity-50 shrink-0 transition"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{isBusy ? `${progress?.percent ?? 0}%` : "Татах"}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* System, Auto-Start & Global Hotkeys */}
+        <div className="lg:col-span-5 studio-surface rounded-2xl p-4 flex flex-col justify-between space-y-2.5">
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-[#1764FF]" />
+              <h3 className="text-[13px] font-semibold text-[#111827]">Систем ба Товчлуур</h3>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleAutostart()}
+              className="w-full px-3 py-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] flex items-center justify-between gap-2 hover:border-[#1764FF]/35 transition"
+            >
+              <div className="flex items-center gap-2 text-left">
+                <Power className="w-3.5 h-3.5 text-[#1764FF]" />
+                <span className="text-xs font-medium text-[#111827]">
+                  Windows асахтай зэрэгцэж ажиллах
+                </span>
+              </div>
+              <span
+                className={`w-9 h-5 rounded-full p-0.5 transition flex items-center ${
+                  autostart ? "bg-[#1764FF] justify-end" : "bg-[#111827]/15 justify-start"
+                }`}
+              >
+                <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+              </span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
+                <div className="text-[10.5px] text-[#8E8E93]">Дуудах товч</div>
+                <kbd className="inline-block mt-1 px-2 py-0.5 rounded-md bg-white border border-[#111827]/10 text-[11px] font-mono font-semibold text-[#1764FF]">
+                  Alt+Space
+                </kbd>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06]">
+                <div className="text-[10.5px] text-[#8E8E93]">Яаралтай зогсоох</div>
+                <kbd className="inline-block mt-1 px-2 py-0.5 rounded-md bg-white border border-rose-500/20 text-[11px] font-mono font-semibold text-rose-600">
+                  Ctrl+Alt+Pause
+                </kbd>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[#111827]/[0.06] flex items-center justify-between text-[11px]">
+            <span className="text-[#8E8E93]">System Tray · Named Mutex</span>
+            <span className="text-emerald-700 font-medium">Идэвхтэй</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 3: DPAPI Vault + Cloud STT + RAINY STUDIO Official Contact */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
         <div className="lg:col-span-7 studio-surface rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[#1764FF]" />
-              <h3 className="text-sm font-semibold text-[#111827]">API түлхүүрийн шифрлэгдсэн сан</h3>
+              <h3 className="text-[13px] font-semibold text-[#111827]">API түлхүүрийн сан (DPAPI)</h3>
             </div>
             <button
               type="button"
@@ -86,73 +305,62 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
               className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 border border-rose-500/20 hover:bg-rose-500/15 transition"
             >
               <Trash2 className="w-3 h-3" />
-              <span>Түлхүүр арилгах</span>
+              <span>Арилгах</span>
             </button>
           </div>
 
-          <p className="text-[11px] text-[#8E8E93]">
-            Хамгаалалт: <span className="text-[#1764FF] font-mono font-medium">{state.secret_protection}</span>
-          </p>
-
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {PROVIDERS.map((p) => {
               const configured = state.configured_providers.includes(p.id);
               return (
                 <div
                   key={p.id}
-                  className="p-3 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06] space-y-2"
+                  className="p-2.5 rounded-xl bg-[#F5F7FA]/90 border border-[#111827]/[0.06] space-y-1.5"
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#111827]">{p.label}</span>
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span className="font-semibold text-[#111827]">{p.label.split(" ")[0]}</span>
                     <span
-                      className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
-                        configured
-                          ? "bg-emerald-500/12 text-emerald-700 border border-emerald-500/25"
-                          : "bg-[#111827]/[0.05] text-[#8E8E93]"
+                      className={`w-2 h-2 rounded-full ${
+                        configured ? "bg-emerald-500" : "bg-[#111827]/15"
                       }`}
-                    >
-                      {configured ? "Хадгалагдсан" : "Тохируулаагүй"}
-                    </span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={inputs[p.id] ?? ""}
-                      onChange={(e) => setInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                      placeholder={`${p.hint} түлхүүр оруулах`}
-                      className="flex-1 h-8 px-3 rounded-lg bg-white border border-[#111827]/10 text-xs text-[#111827] placeholder:text-[#8E8E93] focus:outline-none focus:border-[#1764FF]"
+                      title={configured ? "Хадгалагдсан" : "Тохируулаагүй"}
                     />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveKey(p.id)}
-                      className="h-8 px-3 rounded-lg bg-[#1764FF] text-white text-xs font-medium hover:bg-[#1252D6] transition"
-                    >
-                      Хадгалах
-                    </button>
                   </div>
+                  <input
+                    type="password"
+                    value={inputs[p.id] ?? ""}
+                    onChange={(e) => setInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                    placeholder={p.hint}
+                    className="w-full h-7 px-2 rounded-lg bg-white border border-[#111827]/10 text-[11px] text-[#111827] placeholder:text-[#8E8E93] focus:outline-none focus:border-[#1764FF]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveKey(p.id)}
+                    className="w-full h-7 rounded-lg bg-[#1764FF] text-white text-[11px] font-medium hover:bg-[#1252D6] transition"
+                  >
+                    Хадгалах
+                  </button>
                 </div>
               );
             })}
           </div>
-
           {savedNotice && (
-            <div className="text-xs text-emerald-700 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3 py-2">
+            <div className="text-[11px] text-emerald-700 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
               {savedNotice}
             </div>
           )}
         </div>
 
-        {/* Right Column: Cloud STT + System Diagnostics + RAINY STUDIO About */}
         <div className="lg:col-span-5 space-y-3">
           <div className="studio-surface rounded-2xl p-3.5 space-y-2">
-            <h3 className="text-sm font-semibold text-[#111827]">Cloud яриа танилт (STT)</h3>
-            <div className="space-y-1.5">
+            <h3 className="text-[13px] font-semibold text-[#111827]">Cloud яриа танилт (STT)</h3>
+            <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
-                  { id: "gemini", title: "Gemini STT (Үндсэн)", note: "API түлхүүрээр шууд ажиллана", exp: false },
-                  { id: "open_ai", title: "OpenAI STT (Үндсэн)", note: "Whisper / GPT-4o Transcribe", exp: false },
-                  { id: "chirp3_experimental", title: "Google Chirp 3", note: "OAuth токен гараар шинэчилнэ", exp: true },
-                ] as { id: CloudSttProvider; title: string; note: string; exp: boolean }[]
+                  { id: "gemini", title: "Gemini", exp: false },
+                  { id: "open_ai", title: "OpenAI", exp: false },
+                  { id: "chirp3_experimental", title: "Chirp 3", exp: true },
+                ] as { id: CloudSttProvider; title: string; exp: boolean }[]
               ).map((opt) => {
                 const selected = settings.cloud_stt_provider === opt.id;
                 return (
@@ -160,63 +368,36 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
                     type="button"
                     key={opt.id}
                     onClick={() => void onSaveSettings({ ...settings, cloud_stt_provider: opt.id })}
-                    className={`w-full p-2.5 rounded-xl text-left border transition ${
+                    className={`p-2 rounded-xl text-center border transition ${
                       selected
-                        ? "bg-[#1764FF]/[0.08] border-[#1764FF]/40"
-                        : "bg-[#F5F7FA]/80 border-[#111827]/[0.06] hover:border-[#111827]/15"
+                        ? "bg-[#1764FF]/[0.09] border-[#1764FF]/45 text-[#1764FF]"
+                        : "bg-[#F5F7FA] border-[#111827]/[0.06] text-[#111827] hover:border-[#111827]/15"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-[#111827]">{opt.title}</span>
-                      {opt.exp && (
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700">
-                          Туршилтын
-                        </span>
-                      )}
+                    <div className="text-[11.5px] font-semibold">{opt.title}</div>
+                    <div className="text-[9.5px] text-[#8E8E93]">
+                      {opt.exp ? "Туршилтын" : "Үндсэн"}
                     </div>
-                    <div className="text-[11px] text-[#8E8E93] mt-0.5">{opt.note}</div>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="studio-surface rounded-2xl p-3.5 space-y-1.5">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[#1764FF]" />
-              <h3 className="text-sm font-semibold text-[#111827]">Системийн оношилгоо</h3>
-            </div>
-            <div className="space-y-1 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[#8E8E93]">Яаралтай зогсоох товч</span>
-                <span className="font-mono font-medium text-rose-600">{settings.emergency_hotkey}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#8E8E93]">Ганц хувь хамгаалалт</span>
-                <span className="text-emerald-700 font-medium">Named Mutex идэвхтэй</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#8E8E93]">Цөм / Интерфэйс</span>
-                <span className="font-mono text-[#111827]">Tauri v2 · Rust + React</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Official RAINY STUDIO Contact / About Card */}
-          <div className="studio-surface rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <RainyLogo variant="blue-circle" size={32} />
+          <div className="studio-surface rounded-2xl px-4 py-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <RainyLogo variant="blue-circle" size={28} />
               <div>
                 <div className="text-xs font-bold tracking-[0.06em] text-[#111827]">RAINY STUDIO</div>
-                <div className="text-[11px] text-[#8E8E93]">Rainydive v2.0 · Албан ёсны холбоо</div>
+                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.0</div>
               </div>
             </div>
             <div className="text-right space-y-0.5 text-[11px] text-[#111827]">
-              <div className="flex items-center justify-end gap-1.5">
+              <div className="flex items-center justify-end gap-1">
                 <Mail className="w-3 h-3 text-[#1764FF]" />
                 <span>business@rainy.studio</span>
               </div>
-              <div className="flex items-center justify-end gap-1.5">
+              <div className="flex items-center justify-end gap-1">
                 <Phone className="w-3 h-3 text-[#1764FF]" />
                 <span className="font-mono">90220101</span>
               </div>

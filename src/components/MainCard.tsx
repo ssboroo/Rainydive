@@ -135,7 +135,7 @@ export const MainCard: React.FC<MainCardProps> = ({
           <Mic className="w-4 h-4 stroke-[2.2]" />
         </div>
 
-        <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} />
+        <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} bars={state.audio_level.bars} />
 
         <h1 className="text-[22px] font-semibold tracking-tight text-[#111827]">
           {headline}

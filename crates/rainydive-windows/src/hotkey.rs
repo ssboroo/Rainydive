@@ -6,8 +6,11 @@ use std::thread::JoinHandle;
 use rainydive_core::EmergencyStop;
 
 pub const EMERGENCY_HOTKEY_LABEL: &str = "Ctrl+Alt+Pause";
+pub const SUMMON_HOTKEY_LABEL: &str = "Alt+Space";
 
-/// Background listener for the global Ctrl+Alt+Pause emergency-stop hotkey.
+/// Background listener for global Windows hotkeys:
+/// - Ctrl+Alt+Pause -> EmergencyStop + on_emergency_stop
+/// - Alt+Space -> on_summon (restores/focuses Rainydive minimal card)
 pub struct HotkeyListener {
     #[cfg(windows)]
     thread_id: u32,
@@ -15,11 +18,10 @@ pub struct HotkeyListener {
 }
 
 impl HotkeyListener {
-    /// Starts the global emergency-stop hotkey listener.
-    /// When pressed, triggers EmergencyStop and invokes on_trigger.
     pub fn start(
         stop: EmergencyStop,
-        on_trigger: Arc<dyn Fn() + Send + Sync + 'static>,
+        on_emergency_stop: Arc<dyn Fn() + Send + Sync + 'static>,
+        on_summon: Arc<dyn Fn() + Send + Sync + 'static>,
     ) -> Self {
         #[cfg(windows)]
         {
@@ -28,37 +30,57 @@ impl HotkeyListener {
             use std::sync::mpsc;
             use windows_sys::Win32::System::Threading::GetCurrentThreadId;
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, VK_PAUSE,
+                RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, VK_PAUSE, VK_SPACE,
             };
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
             };
 
-            const HOTKEY_ID: i32 = 0x5244;
+            const HOTKEY_EMERGENCY_STOP: i32 = 0x5244;
+            const HOTKEY_SUMMON: i32 = 0x5245;
             let (tx, rx) = mpsc::channel::<u32>();
 
             let handle = thread::spawn(move || unsafe {
                 let mut msg: MSG = zeroed();
-                // Ensure the thread message queue exists before sending thread_id back.
                 PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_NOREMOVE);
                 let tid = GetCurrentThreadId();
                 let _ = tx.send(tid);
 
-                let registered = RegisterHotKey(
+                let stop_reg = RegisterHotKey(
                     ptr::null_mut(),
-                    HOTKEY_ID,
+                    HOTKEY_EMERGENCY_STOP,
                     MOD_CONTROL | MOD_ALT,
                     VK_PAUSE as u32,
                 ) != 0;
 
-                if registered {
+                let summon_reg = RegisterHotKey(
+                    ptr::null_mut(),
+                    HOTKEY_SUMMON,
+                    MOD_ALT,
+                    VK_SPACE as u32,
+                ) != 0;
+
+                if stop_reg || summon_reg {
                     while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-                        if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID {
-                            stop.trigger();
-                            on_trigger();
+                        if msg.message == WM_HOTKEY {
+                            match msg.wParam as i32 {
+                                HOTKEY_EMERGENCY_STOP => {
+                                    stop.trigger();
+                                    on_emergency_stop();
+                                }
+                                HOTKEY_SUMMON => {
+                                    on_summon();
+                                }
+                                _ => {}
+                            }
                         }
                     }
-                    UnregisterHotKey(ptr::null_mut(), HOTKEY_ID);
+                    if stop_reg {
+                        UnregisterHotKey(ptr::null_mut(), HOTKEY_EMERGENCY_STOP);
+                    }
+                    if summon_reg {
+                        UnregisterHotKey(ptr::null_mut(), HOTKEY_SUMMON);
+                    }
                 }
             });
 
@@ -70,7 +92,7 @@ impl HotkeyListener {
         }
         #[cfg(not(windows))]
         {
-            let _ = (stop, on_trigger);
+            let _ = (stop, on_emergency_stop, on_summon);
             Self { join: None }
         }
     }
