@@ -95,7 +95,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 #[derive(Default)]
 struct Dive {
     stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
-    agent:bool,
+    agent:bool, progress:Option<Receiver<String>>,
     design: design::Design,
     online:cloud::Settings,
     input_only: bool, selected_device: String, devices: Vec<String>, last_audio: Option<Instant>, last_sound:Option<Instant>, peak:f32,
@@ -297,14 +297,16 @@ impl Dive {
         self.stop=Default::default();
         let cancel=self.stop.clone();
         let direct=self.direct && !learned;
+        let (updates,progress)=mpsc::channel();
+        self.progress=Some(progress);
         let agent=self.agent && online.brain==2;
-        let immediate = direct && handsfree::direct(&input);
+        let immediate = direct && (handsfree::direct(&input) || dictation::payload(&input).is_some());
         self.run(ctx, move || {
             if online.brain!=0 && dictation::payload(&input).is_none() && control::parse(&input).is_none()
                 && window::parse(&input).is_none() && intent::parse(&input,false)==Task::Ask {
                 if voice::negative(&input){return Ok(("Цуцаллаа.".into(),None))}
                 #[cfg(windows)]
-                if agent{return desktop::start(input,online,cancel,direct);}
+                if agent{return desktop::start(updates,input,online,cancel,direct);}
                 if let Some(command)=online.understand(&input)? {
                     return prepare(command.to_string(),dir);
                 }
@@ -407,6 +409,12 @@ impl eframe::App for Dive {
             self.message = "Тор хаагдлаа.".into();
         }
         self.poll_voice(ctx);
+        if self.worker.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            if let Some(rx)=&self.progress{
+                for msg in rx.try_iter(){self.message=msg;}
+            }
+        }
         if let Some(reply) = self.worker.as_ref().and_then(|r| match r.try_recv(){
             Ok(value)=>Some(value),
             Err(mpsc::TryRecvError::Disconnected)=>Some((("Үйлдэл тасарлаа.".into(),None),true)),

@@ -5,6 +5,7 @@ use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Job {
+    progress:std::sync::mpsc::Sender<String>,
     device:Executor<SystemInput>, map:FrameMap, cfg:Settings, goal:String,
     history:Vec<String>, stop:Arc<AtomicBool>, direct:bool,
     pending:Option<(Command,Front,Option<Target>,Instant)>,
@@ -48,13 +49,13 @@ fn front()->Result<Front>{
     if restricted(&f.app)||restricted(&f.title){return Err("Хамгаалалттай цонх дээр зогслоо.".into())}
     Ok(f)
 }
-pub fn start(goal:String,cfg:Settings,stop:Arc<AtomicBool>,direct:bool)->Result<Reply>{
+pub fn start(progress:std::sync::mpsc::Sender<String>,goal:String,cfg:Settings,stop:Arc<AtomicBool>,direct:bool)->Result<Reply>{
     let mut device=Executor::new(SystemInput).with_controls(SystemControls::default()).with_launcher(SystemLauncher);
     device.set_mode(Mode::Drive);
     let metric=|index|unsafe{GetSystemMetrics(index)};
     let frame=Size::new(metric(SM_CXVIRTUALSCREEN).max(1) as u32,metric(SM_CYVIRTUALSCREEN).max(1) as u32);
     let map=FrameMap{frame,display:Display{id:0,origin:Point::new(metric(SM_XVIRTUALSCREEN),metric(SM_YVIRTUALSCREEN)),size:frame,primary:true}};
-    Box::new(Job{device,map,cfg,goal,stop,direct,history:vec![],pending:None}).resume()
+    Box::new(Job{progress,device,map,cfg,goal,stop,direct,history:vec![],pending:None}).resume()
 }
 impl Job {
     fn check(&self)->Result<()>{
@@ -63,11 +64,14 @@ impl Job {
     }
     fn perform(&mut self,cmd:Command,f:Front,focus:Option<Target>)->Result<()>{
         self.check()?;
+        if front()?!=f{return Err("Цонх солигдсон тул зогслоо.".into())}
         if !self.device.give_back() || front()?!=f{return Err("Цонх өөрчлөгдсөн тул зогслоо.".into())}
         if matches!(cmd,Command::Type{..}|Command::Key{..}) && SystemControls::default().focused()!=focus{
             return Err("Фокус солигдсон тул цуцаллаа.".into())
         }
         self.check()?;
+        let _=self.progress.send(format!("{} / 12   ·   {}   ·   {}",self.history.len()+1,f.app,match &cmd{
+            Command::Click{..}=>"Товшиж байна",Command::Type{..}=>"Бичиж байна",Command::Open{..}=>"Нээж байна",Command::Scroll{..}=>"Гүйлгэж байна",_=>"Удирдаж байна"}));
         self.device.run(&cmd,Some(&self.map))?;
         self.history.push(cmd.to_string());
         std::thread::sleep(Duration::from_millis(360));
@@ -81,9 +85,11 @@ impl Job {
         while self.history.len()<12{
             self.check()?;
             let f=front()?;
+            let _=self.progress.send(format!("{} / 12   ·   {}   ·   Цонхыг уншиж байна",self.history.len()+1,f.app));
             let pos=self.device.pointer()?;
             let list=self.device.list_controls(&self.map);
             if front()?!=f{return Err("Цонх солигдлоо.".into())}
+            let _=self.progress.send(format!("{} / 12   ·   {}   ·   Дараагийн үйлдлийг сонгож байна",self.history.len()+1,f.app));
             let line=self.cfg.desktop_step(&self.goal,&f.app,&f.title,&list,&self.history)?;
             self.check()?;
             if line.lines().count()!=1 || line.len()>2500{return Err("Нэг алхам хүлээж байв.".into())}

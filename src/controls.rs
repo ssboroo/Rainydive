@@ -262,10 +262,11 @@ impl Reader {
         self.automation.element_from_handle(handle(&front))?.set_focus()?;
         thread::sleep(FOCUS_PAUSE);
         // Most windows put the keyboard where it was by themselves.
-        if let Some(focus) = &self.focus
-            && !self.automation.compare_elements(focus, &self.automation.get_focused_element()?)?
+        if let Some(focus) = &self.focus {
+            if !self.automation.compare_elements(focus, &self.automation.get_focused_element()?)?
         {
-            focus.set_focus()?;
+                focus.set_focus()?;
+            }
         }
         Ok(InFront::find().is_some_and(|front| !front.own_has_keyboard))
     }
@@ -290,7 +291,7 @@ fn target(element: &UIElement) -> Result<Target> {
     Ok(Target {
         role,
         name,
-        secret: element.is_cached_password().unwrap_or(false),
+        secret: element.is_cached_password().unwrap_or(true),
     })
 }
 

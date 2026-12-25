@@ -7,7 +7,7 @@ const AQUA: Color32 = Color32::from_rgb(0,184,255);
 
 #[derive(Default)]
 pub struct Design {
-    pub escape:Option<Instant>, pub silent:bool, pub muted:bool, pub bold: bool, pub compact: bool,
+    draft_agent:bool, pub escape:Option<Instant>, pub silent:bool, pub muted:bool, pub bold: bool, pub compact: bool,
     pub page: usize,
     pub levels: [f32; 15],
     pub history: Vec<String>,
@@ -70,8 +70,8 @@ impl Dive {
 
     fn network(&mut self,ui:&mut Ui,ctx:&Context){
         ui.heading("Удирдлага");
-        ui.checkbox(&mut self.direct,"Энгийн үйлдлийг шууд гүйцэтгэх");
-        ui.checkbox(&mut self.agent,"OpenDive · Цонхны товч, цэсийг уншиж олон алхмаар ажиллах");
+        ui.checkbox(&mut self.direct,"Энгийн үйлдэл болон «Бич…» командыг шууд гүйцэтгэх");
+        ui.checkbox(&mut self.design.draft_agent,"OpenDive · Цонхны товч, цэсийг уншиж олон алхмаар ажиллах");
         ui.small("Идэвхжүүлбэл танигдаагүй даалгаварт цонхны гарчиг, програм болон харагдах удирдлагын нэрсийг OpenAI руу илгээнэ. 12 хүртэл алхам тус бүр төлбөртэй байж болно. Нууц мэдээлэлтэй цонхоо хаана уу.");
         ui.separator();
         if self.design.error && self.mic_status.contains("OpenAI"){ui.colored_label(Color32::from_rgb(200,70,65),&self.mic_status);}
@@ -143,13 +143,13 @@ impl Dive {
                 std::thread::spawn(move||{let _=tx.send(match cfg.check(){Ok(())=>"Холболт амжилттай".into(),Err(e)=>e.to_string()});});
             }
             if ui.add(action("Хэрэглэх")).clicked(){apply=true;}
-            if ui.button("Салгах").clicked(){*draft=Default::default();self.design.ids.clear();self.design.fetching=None;apply=true;}
+            if ui.button("Салгах").clicked(){*draft=Default::default();self.design.draft_agent=false;self.design.ids.clear();self.design.fetching=None;apply=true;}
         });
         if apply{
-            if self.agent && draft.brain!=2{self.design.status="OpenDive ашиглахдаа OpenAI командын загвар сонгоно уу.".into();return;}
+            if self.design.draft_agent && draft.brain!=2{self.design.status="OpenDive ашиглахдаа OpenAI командын загвар сонгоно уу.".into();return;}
             match draft.validate(){
                 Ok(())=>{
-                    self.online=draft.clone();self.design.muted=false;
+                    self.agent=self.design.draft_agent;self.online=draft.clone();self.design.muted=false;
                     self.design.status="Сонголтыг идэвхжүүллээ".into();
                     self.design.check=None;
                     if self.mic.is_some(){self.mic=None;self.enrolling=false;self.reset_prompt();}
@@ -663,7 +663,6 @@ impl Dive {
                                 let text=self.input.trim().to_owned();
                                 if !text.is_empty(){
                                     self.previous=if dictation::payload(&text).is_none(){text.clone()}else{String::new()};
-                                    let dir=self.folder.clone().unwrap_or_else(directory);
                                     self.dispatch(ctx,text,false);
                                 }
                             }
