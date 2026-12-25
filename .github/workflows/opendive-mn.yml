@@ -15,6 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
       - run: cargo +stable test --release --bin rainydive
+      - name: Verify Mongolian dispatch opens a visible Windows Notepad
+        env:
+          RAINY_CI_NOTEPAD: '1'
+        run: cargo +stable test --release --bin rainydive real_windows_notepad -- --ignored --nocapture
       - run: cargo +stable build --locked --release --bin rainydive
       - uses: actions/upload-artifact@v4
         with:

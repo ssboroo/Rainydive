@@ -97,7 +97,9 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
         #[cfg(not(test))]
         launch(task, &dir)?;
         #[cfg(test)]
-        assert_eq!(task,Task::Calculator);
+        if task==Task::Notes && std::env::var("RAINY_CI_NOTEPAD").as_deref()==Ok("1"){
+            launch(task,&dir)?;
+        }else{assert_eq!(task,Task::Calculator);}
         if task==Task::Calculator {return Ok(("Тооны машин нээх хүсэлт илгээлээ.".into(),None));}
         "Нээх хүсэлт илгээлээ.".to_owned()
     };
@@ -333,6 +335,10 @@ impl Dive {
         }else{None};
         let immediate = direct && (handsfree::direct(&input) || dictation::payload(&input).is_some());
         self.run(ctx, move || {
+            #[cfg(windows)]
+            if direct && !cancel.load(std::sync::atomic::Ordering::Acquire){
+                if let Some(name)=known_app(&input){return desktop::launch_installed(name)}
+            }
             if online.brain!=0 && dictation::payload(&input).is_none() && control::parse(&input).is_none()
                 && window::parse(&input).is_none() && (intent::parse(&input,false)==Task::Ask || (agent && complex_goal(&input))) {
                 if voice::negative(&input){return Ok(("Цуцаллаа.".into(),None))}
@@ -663,4 +669,43 @@ fn calculator_voice_regression() {
 fn speech_correction_is_narrow(){
     for s in ["Бич, Оюуны машин лээ.","Оюуны машин битгий нээ","тооны машин нээ?"]{ assert_eq!(repair_speech(s.into()),s); }
     assert!(complex_goal("Chrome нээгээд шинэ таб гарга"));
+}
+fn known_app(input:&str)->Option<&'static str>{
+    let clean=input.trim().trim_end_matches(['.','!']).to_lowercase();
+    let s=clean.strip_suffix(" нээ").or_else(||clean.strip_suffix(" нээгээрэй")).or_else(||clean.strip_prefix("open "))?;
+    Some(match s.trim(){
+        "chrome"|"хром"|"гугл хром"|"google chrome"|"кром"=>"Google Chrome",
+        "ворд"|"word"|"microsoft word"=>"Word",
+        "эксэл"|"эксель"|"эксэль"|"excel"=>"Excel",
+        "powerpoint"|"power point"|"пауэрпойнт"=>"PowerPoint",
+        "edge"|"microsoft edge"=>"Microsoft Edge",
+        "firefox"=>"Firefox",
+        _=>return None
+    })
+}
+#[test]
+fn launch_intent_is_exact(){
+    assert_eq!(known_app("Хром нээ."),Some("Google Chrome"));
+    assert!(known_app("Хром битгий нээ").is_none());
+    assert!(known_app("Хром нээгээд шинэ таб гарга").is_none());
+}
+#[cfg(windows)]
+#[test]
+#[ignore="isolated Windows runner with Notepad"]
+fn real_windows_notepad(){
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW,IsWindowVisible};
+    assert_eq!(std::env::var("RAINY_CI_NOTEPAD").unwrap(),"1");
+    let class:Vec<u16>="Notepad".encode_utf16().chain([0]).collect();
+    let visible=||unsafe{let h=FindWindowW(class.as_ptr(),std::ptr::null());!h.is_null()&&IsWindowVisible(h)!=0};
+    assert!(!visible(),"needs a clean desktop");
+    let mut app=Dive{direct:true,..Default::default()};
+    app.online.audio=3;app.online.brain=2;app.agent=true;app.visual=true;
+    app.hear(&Context::default(),"Notepad нээ".into());
+    let ((msg,plan),error)=app.worker.take().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(!error&&plan.is_none(),"{msg}");
+    for _ in 0..100{
+        if visible(){return}
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("Notepad window missing");
 }

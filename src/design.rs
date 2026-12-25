@@ -282,7 +282,7 @@ impl Dive {
         if !busy && !pending && (go_hit.clicked() || (edit.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter)))){
             let text=self.input.trim().to_owned();
             if !text.is_empty(){self.input.clear();self.dispatch(ctx,text,false);}
-            else if self.online.brain==0{self.compact(ctx,false);self.design.page=9;}
+            else if self.online.brain==0{self.design.draft_agent=true;self.compact(ctx,false);self.design.page=9;}
         }
     }
 
@@ -402,7 +402,7 @@ impl Dive {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(if wide{vec2(880.,650.)}else{base()}));
         }
         let dark=ctx.style().visuals.dark_mode;
-        let ink=if dark || compact {Color32::WHITE} else {INK};
+        let ink=if dark {Color32::WHITE} else {INK};
         let muted=if dark {Color32::from_rgb(174,194,226)} else {MUTE};
         let card=if dark {Color32::from_rgb(24,38,68)} else {Color32::WHITE};
         let accent=if dark {AQUA} else {BLUE};

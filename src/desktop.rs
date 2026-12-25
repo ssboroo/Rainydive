@@ -124,3 +124,12 @@ fn guardrails(){
     assert!(caution("Устгах"));
     assert!(restricted("PowerShell"));
 }
+
+pub fn launch_installed(name:&str)->Result<Reply>{
+    let mut executor=Executor::new(SystemInput).with_launcher(SystemLauncher);
+    executor.set_mode(Mode::Drive);
+    let cmd=Command::Open{name:name.into()};
+    if executor.weigh(&cmd,None)?.is_some(){return Err("Энэ програмыг гараар нээнэ үү.".into())}
+    let step=executor.run(&cmd,None)?;
+    Ok((format!("Нээх хүсэлт илгээлээ · {}",step.opens.unwrap_or_else(||name.into())),None))
+}
