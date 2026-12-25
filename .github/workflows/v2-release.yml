@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v2.0.0-alpha.1). Used only for artifact naming."
+        description: "Optional release tag (e.g. v2.1.0). Used only for artifact naming."
         required: false
         type: string
 
@@ -25,6 +25,10 @@ jobs:
           node-version: "20"
           cache: "npm"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -38,20 +42,34 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace --locked
 
-      - name: Fetch whisper.cpp offline speech sidecar (rainydive-speech.exe)
+      - name: Fetch whisper.cpp sidecar, ONNX Runtime, and Chimege Sonur TTS voice
         shell: pwsh
         run: pwsh -File scripts/fetch-whisper-sidecar.ps1
+
+      - name: Build & bundle Mongolian fine-tuned Whisper GGML model (Blgn94/whisper-small-mn q5_0)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy safetensors
+          New-Item -ItemType Directory -Force -Path "src-tauri/sidecar-bundle/models" | Out-Null
+          python scripts/build-mongolian-whisper-ggml.py `
+            --repo Blgn94/whisper-small-mn `
+            --out src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin `
+            --quantize-bin src-tauri/sidecar-bundle/tools/whisper-quantize.exe `
+            --quantize-type q5_0
+          $model = Get-Item "src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin"
+          if ($model.Length -lt 100000000) { throw "Bundled Mongolian Whisper model too small: $($model.Length)" }
+          Write-Host "Verified bundled Mongolian Whisper model: $($model.FullName) ($($model.Length) bytes)"
 
       - name: Build Windows installers (NSIS .exe + WiX .msi)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Release-only config override bundles sidecar-bundle/bin/* into bin/ next to the app.
           args: --bundles nsis,msi --config src-tauri/tauri.release.conf.json
           tagName: ${{ startsWith(github.ref, 'refs/tags/v2.') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/v2.') && format('RAINYDIVE {0}', github.ref_name) || '' }}
-          releaseBody: "RAINYDIVE v2 — RAINY STUDIO. Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101"
+          releaseBody: "RAINYDIVE v2 — RAINY STUDIO (Apache-2.0). Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101"
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
 
