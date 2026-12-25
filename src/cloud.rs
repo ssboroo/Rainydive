@@ -8,7 +8,7 @@ pub struct Settings {
 }
 impl Default for Settings{
     fn default()->Self{Self{stt:"gpt-transcribe".into(),audio:0,brain:0,keys:Default::default(),project:String::new(),
-        models:["gemini-3.5-flash".into(),"gpt-4.1-mini".into(),"claude-haiku-4-5".into()]}}
+        models:["gemini-3.5-flash".into(),"gpt-6-luna".into(),"claude-haiku-4-5".into()]}}
 }
 pub const AUDIO:[&str;4]=["Унтраалттай","Gemini","Chirp 3","OpenAI"];
 pub const BRAIN:[&str;4]=["Дотоод дүрэм","Gemini","OpenAI","Claude"];
@@ -65,7 +65,7 @@ impl Settings{
             ureq::Error::StatusCode(code)=>format!("HTTP {code} · Түлхүүр, загвар, эрхээ шалгана уу"),
             _=>"Сүлжээний холболт амжилтгүй".to_string()
         })?;
-        if i==1{return read_openai(&mut res,"Команд",key)}
+        if i==1{return read_openai(&mut res,&self.models[1],key)}
         Ok(res.body_mut().read_json()?)
     }
     fn gemini(&self,parts:Value)->Result<String>{
@@ -100,7 +100,7 @@ impl Settings{
         let id=match self.brain{
             1=>self.gemini(json!([{"text":prompt}]))?,
             2=>{
-                let v=self.post(1,json!({"model":self.models[1],"input":prompt,"store":false}))?;
+                let v=self.post(1,command_request(&self.models[1],&prompt))?;
                 response_text(&v).ok_or("OpenAI хариу алга")?.to_owned()
             }
             3=>{
@@ -230,4 +230,26 @@ fn transcription_request_and_errors(){
     let v=json!({"error":{"message":"Unsupported model sk-hidden abc123"}});
     let msg=reason(400,"STT",&v,"abc123");
     assert!(msg.contains("Unsupported model")&&!msg.contains("sk-hidden")&&!msg.contains("abc123"));
+}
+
+fn command_request(model:&str,prompt:&str)->Value{
+    let mut request=json!({"model":model,"input":prompt,"store":false});
+    let effort=if model.starts_with("gpt-6-astra") || model.starts_with("gpt-6.1-sol"){
+        "low"
+    }else if ["gpt-6-luna","gpt-6.1-terra","gpt-6-sol"].iter().any(|p|model.starts_with(*p)){
+        "none"
+    }else{return request};
+    request["reasoning"]=json!({"effort":effort});
+    request
+}
+#[test]
+fn gpt6_responses_compatibility(){
+    for (model,effort) in [("gpt-6-astra","low"),("gpt-6.1-sol","low"),("gpt-6.1-terra","none"),("gpt-6-luna","none"),("gpt-6-sol","none")]{
+        let body=command_request(model,"test");
+        assert_eq!(body["reasoning"]["effort"],effort);
+        assert_eq!(body["store"],false);
+        for field in ["temperature","top_p","top_logprobs","tools"]{assert!(body.get(field).is_none());}
+        assert!(!speech_model(model));
+    }
+    assert!(command_request("gpt-4.1-mini","test").get("reasoning").is_none());
 }

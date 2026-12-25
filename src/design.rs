@@ -104,7 +104,7 @@ impl Dive {
                     self.design.status="Жагсаалт татаж байна…".into();
                     std::thread::spawn(move||{let _=tx.send(cloud::catalog(&key).map_err(|e|e.to_string()));});
                 }
-                ui.small("Зөвлөмжийг эхэнд харуулна. Бүх загвар тухайн үйлдлийг дэмжихгүй. ID-г гараар засаж болно.");
+                ui.small("Ярианд gpt-transcribe, богино командын текстэд GPT-6 Luna санал болгоно. Төслийн эрхээс хамаарч загвараа солино.");
                 if draft.audio==3{picker(ui,"Монгол яриа · Transcriptions",&mut draft.stt,&self.design.ids,true);}
                 if draft.brain==2{picker(ui,"Команд · Responses",&mut draft.models[1],&self.design.ids,false);}
                 continue;
@@ -721,13 +721,20 @@ fn render_all_modes() {
 
 fn picker(ui:&mut Ui,title:&str,current:&mut String,ids:&[String],audio:bool){
     ui.label(title);
-    let defaults:&[&str]=if audio{&["gpt-transcribe","gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"]}else{&["gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]};
+    let defaults:&[&str]=if audio{&["gpt-transcribe","gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"]}else{&["gpt-6-luna","gpt-6.1-sol","gpt-6.1-terra","gpt-6-astra","gpt-6-sol","gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]};
     egui::ComboBox::from_id_salt(title).width(ui.available_width()).selected_text(current.as_str()).show_ui(ui,|ui|{
         if ids.is_empty() || (audio && !ids.iter().any(|s|cloud::speech_model(s))){
             for &id in defaults{ui.selectable_value(current,id.to_owned(),id);}
         }else{
+            if !audio{
+                for &id in defaults.iter().filter(|id|id.starts_with("gpt-6")){
+                    if ids.iter().any(|s|s==id){ui.selectable_value(current,id.to_owned(),id);}
+                }
+                ui.separator();
+            }
             for preferred in [true,false]{
                 for id in ids{
+                    if !audio && id.starts_with("gpt-6") && defaults.contains(&id.as_str()){continue;}
                     if cloud::speech_model(id)!=audio {continue;}
                     let likely=if audio{id.contains("transcribe")||id.starts_with("whisper")}else{id.starts_with("gpt-")&&!id.contains("audio")&&!id.contains("transcribe")&&!id.contains("realtime")&&!id.contains("image")};
                     if likely==preferred{ui.selectable_value(current,id.clone(),id.as_str());}
