@@ -5,6 +5,7 @@ pub mod intent;
 pub mod personal;
 pub mod secret;
 pub mod speech;
+pub mod telegram;
 
 pub use agent::{
     AgentEngine, AgentState, CancelToken, EmergencyStop, JournalEntry, PendingApproval, RiskLevel,
@@ -13,7 +14,7 @@ pub use agent::{
 pub use agent::{AgentStepEvent, GoalPendingApproval, GoalRiskLevel, GoalRunResult, GoalTaskState,
     ObservationContext, ObservedElement, PlannedStep, StepPhase};
 pub use excel::{inspect_excel, merge_excel_files, ExcelError, ExcelInspectSummary, ExcelMergeSummary};
-pub use intent::{parse_command, AppTarget, FileCategory, Intent, VolumeCommand, WindowCommand};
+pub use intent::{eval_math_expression, extract_math_expression, format_math_result, parse_command, AppTarget, FileCategory, Intent, VolumeCommand, WindowCommand};
 pub use personal::{
     AppSettings, CloudLlmProvider, CloudSttProvider, CustomPhrase, OfflineSpeechModel,
     OperatingMode, PersonalStore, VoiceProfile,
@@ -23,6 +24,11 @@ pub use speech::{
     compute_sha256, verify_sha256, DownloadProgress, ModelInfo, ModelManager, OfflineSpeechRunner,
     SpeechError, SpeechTranscript, encode_wav_16k_mono, SpeechEngineStatus, DiscoveredBinary,
     BinarySource, detect_engine_status, detect_engine_status_with, discover_speech_binary,
-    clean_whisper_output, whisper_cli_args, build_whisper_multipart, transcribe_wav_cloud,
-    MONGOLIAN_WHISPER_PROMPT, DEFAULT_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID, CUSTOM_MODEL_ID,
+    clean_whisper_output, whisper_cli_args, whisper_cli_args_with_output, build_whisper_multipart, transcribe_wav_cloud,
+    MONGOLIAN_WHISPER_PROMPT, DEFAULT_MODEL_ID, TURBO_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID, CUSTOM_MODEL_ID,
+};
+
+pub use telegram::{
+    authorize_or_pair, get_updates, parse_updates_json, send_message, telegram_help_text,
+    verify_bot_token, AuthDecision, TelegramBotInfo, TelegramStatus, TelegramUpdate,
 };

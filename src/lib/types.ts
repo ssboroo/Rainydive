@@ -134,6 +134,36 @@ export interface VoicePrefs {
   tts_enabled: boolean;
   tts_volume: number;
   wake_word_enabled: boolean;
+  tts_voice?: string;
+}
+
+export interface SonurVoiceInfo {
+  id: string;
+  name_mn: string;
+  installed: boolean;
+  bundled: boolean;
+  tts_file: string;
+  vocoder_file: string;
+}
+
+export interface SonurStatus {
+  runtime_available: boolean;
+  runtime_path: string | null;
+  active_voice: string;
+  active_voice_ready: boolean;
+  voices: SonurVoiceInfo[];
+  tts_dir: string;
+}
+
+export interface TelegramStatus {
+  enabled: boolean;
+  running: boolean;
+  connected: boolean;
+  has_token: boolean;
+  bot_username: string | null;
+  paired_chat_id: number | null;
+  last_error: string | null;
+  messages_handled: number;
 }
 
 export type VoiceState = "idle" | "listening" | "transcribing";

@@ -1,15 +1,17 @@
-# Fetches the official whisper.cpp Windows x64 CPU build and stages it as the
-# RAINYDIVE offline speech sidecar (rainydive-speech.exe) for the Windows installer.
+# Fetches the official whisper.cpp Windows x64 CPU build, Microsoft ONNX Runtime
+# (for offline Chimege Sonur Mongolian TTS), and Chimege Sonur lightweight ONNX
+# Mongolian voice (female1_80, 3.2 MB), staging them for the Windows installer.
 #
-# Pinned release: ggml-org/whisper.cpp b5907 (the nightly build referenced by the
-# latest stable tag v1.9.6; the v1.9.x tags themselves ship no binary assets).
-# Output: src-tauri/sidecar-bundle/bin/{rainydive-speech.exe, whisper.dll, ggml.dll,
-#         ggml-base.dll, ggml-cpu-*.dll}
+# Outputs:
+#   src-tauri/sidecar-bundle/bin/{rainydive-speech.exe, whisper.dll, ggml*.dll, onnxruntime.dll}
+#   src-tauri/sidecar-bundle/tools/whisper-quantize.exe  (build-time only; not bundled)
+#   src-tauri/sidecar-bundle/tts/{female1_80.onnx, female1_80_vocoder.onnx}
 [CmdletBinding()]
 param(
     [string]$Tag = "b5907",
     [string]$Asset = "whisper-bin-x64.zip",
     [string]$Sha256 = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+    [string]$OrtVersion = "1.22.0",
     [string]$OutDir = ""
 )
 
@@ -17,12 +19,17 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not $OutDir) { $OutDir = Join-Path $repoRoot "src-tauri/sidecar-bundle/bin" }
+$bundleRoot = Join-Path $repoRoot "src-tauri/sidecar-bundle"
+if (-not $OutDir) { $OutDir = Join-Path $bundleRoot "bin" }
+$toolsDir = Join-Path $bundleRoot "tools"
+$ttsDir = Join-Path $bundleRoot "tts"
+
 $url = "https://github.com/ggml-org/whisper.cpp/releases/download/$Tag/$Asset"
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("rainydive-whisper-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 try {
+    # --- 1. whisper.cpp sidecar + whisper-quantize.exe ---
     $zip = Join-Path $work $Asset
     Write-Host "Downloading $url"
     Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
@@ -42,16 +49,24 @@ try {
 
     if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $ttsDir | Out-Null
 
     Copy-Item $cli.FullName (Join-Path $OutDir "rainydive-speech.exe")
-    # whisper-cli.exe imports whisper.dll -> ggml.dll / ggml-base.dll, and ggml loads
-    # the CPU-specific ggml-cpu-*.dll backends dynamically, so ship all of them.
     $dlls = Get-ChildItem -Path $srcDir -File | Where-Object {
         $_.Name -in @("whisper.dll", "ggml.dll", "ggml-base.dll") -or $_.Name -like "ggml-cpu-*.dll"
     }
     foreach ($d in $dlls) { Copy-Item $d.FullName $OutDir }
     foreach ($required in @("whisper.dll", "ggml.dll", "ggml-base.dll")) {
         if (-not (Test-Path (Join-Path $OutDir $required))) { throw "Required DLL missing: $required" }
+    }
+
+    # Copy whisper-quantize.exe + its DLLs into tools/ (used at build time to quantize Blgn94/whisper-small-mn)
+    $quant = Get-ChildItem -Path $extract -Recurse -File -Filter "whisper-quantize.exe" | Select-Object -First 1
+    if ($quant) {
+        Copy-Item $quant.FullName (Join-Path $toolsDir "whisper-quantize.exe")
+        foreach ($d in $dlls) { Copy-Item $d.FullName $toolsDir }
+        Write-Host "Staged build-time whisper-quantize.exe"
     }
 
     $exe = Join-Path $OutDir "rainydive-speech.exe"
@@ -61,8 +76,40 @@ try {
         Write-Host "rainydive-speech.exe --help exited cleanly"
     }
 
-    Set-Content -Path (Join-Path $OutDir "WHISPER_VERSION.txt") -Value "ggml-org/whisper.cpp $Tag $Asset sha256=$actual" -Encoding ascii
+    # --- 2. Microsoft ONNX Runtime (onnxruntime.dll) for Chimege Sonur offline Mongolian TTS ---
+    $ortUrl = "https://github.com/microsoft/onnxruntime/releases/download/v$OrtVersion/onnxruntime-win-x64-$OrtVersion.zip"
+    $ortZip = Join-Path $work "onnxruntime.zip"
+    Write-Host "Downloading $ortUrl"
+    Invoke-WebRequest -Uri $ortUrl -OutFile $ortZip -UseBasicParsing
+    $ortExtract = Join-Path $work "ort"
+    Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
+    $ortDll = Get-ChildItem -Path $ortExtract -Recurse -File -Filter "onnxruntime.dll" | Select-Object -First 1
+    if (-not $ortDll) { throw "onnxruntime.dll not found inside onnxruntime zip" }
+    Copy-Item $ortDll.FullName (Join-Path $OutDir "onnxruntime.dll")
+    Write-Host "Staged onnxruntime.dll ($((Get-Item (Join-Path $OutDir 'onnxruntime.dll')).Length) bytes)"
+
+    # --- 3. Chimege Sonur lightweight offline Mongolian ONNX TTS voice (female1_80, ~3.2 MB) ---
+    $sonurUrl = "https://sonur.chimege.com/files/c15_tts_library.zip"
+    $sonurZip = Join-Path $work "c15_tts_library.zip"
+    Write-Host "Downloading $sonurUrl (extracting female1_80 lightweight voice)"
+    Invoke-WebRequest -Uri $sonurUrl -OutFile $sonurZip -UseBasicParsing
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($sonurZip)
+    try {
+        foreach ($want in @("female1_80.onnx", "female1_80_vocoder.onnx")) {
+            $entry = $archive.Entries | Where-Object { $_.Name -eq $want } | Select-Object -First 1
+            if (-not $entry) { throw "Chimege Sonur voice file missing in zip: $want" }
+            $dest = Join-Path $ttsDir $want
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+            Write-Host "Staged Chimege Sonur TTS: $want ($((Get-Item $dest).Length) bytes)"
+        }
+    } finally {
+        $archive.Dispose()
+    }
+
+    Set-Content -Path (Join-Path $OutDir "WHISPER_VERSION.txt") -Value "ggml-org/whisper.cpp $Tag $Asset sha256=$actual | onnxruntime=$OrtVersion | chimege-sonur=female1_80" -Encoding ascii
     Get-ChildItem -Path $OutDir | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+    Get-ChildItem -Path $ttsDir | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
 }
 finally {
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }

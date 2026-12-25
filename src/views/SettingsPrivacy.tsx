@@ -11,6 +11,7 @@ import {
   Volume2,
   Sparkles,
   ShieldCheck,
+  Send,
   Trash2,
 } from "lucide-react";
 import { RainyLogo } from "../components/RainyLogo";
@@ -23,7 +24,9 @@ import type {
   CloudSttProvider,
   DownloadProgress,
   ModelInfo,
+  SonurStatus,
   SpeechEngineStatus,
+  TelegramStatus,
 } from "../lib/types";
 
 interface SettingsPrivacyProps {
@@ -67,6 +70,15 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   const [engine, setEngine] = useState<SpeechEngineStatus | null>(null);
   const [engineNote, setEngineNote] = useState<string | null>(null);
   const [engineChecking, setEngineChecking] = useState(false);
+  const [sonur, setSonur] = useState<SonurStatus | null>(null);
+  const [sonurDownloading, setSonurDownloading] = useState(false);
+  const [sonurNote, setSonurNote] = useState<string | null>(null);
+  const [tgStatus, setTgStatus] = useState<TelegramStatus | null>(null);
+  const [tgEnabled, setTgEnabled] = useState(false);
+  const [tgTokenInput, setTgTokenInput] = useState("");
+  const [tgChatIdInput, setTgChatIdInput] = useState("");
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgNote, setTgNote] = useState<string | null>(null);
 
   useEffect(() => {
     let unsubProgress: (() => void) | undefined;
@@ -76,8 +88,14 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       bridge.getAutostart(),
       bridge.getVoicePrefs(),
       bridge.getSpeechEngineStatus(),
-    ]).then(([devs, mods, auto, prefs, eng]) => {
+      bridge.getSonurTtsStatus(),
+      bridge.getTelegramStatus(),
+    ]).then(([devs, mods, auto, prefs, eng, son, tg]) => {
       setEngine(eng);
+      setSonur(son);
+      setTgStatus(tg);
+      setTgEnabled(tg.enabled);
+      setTgChatIdInput(tg.paired_chat_id ? String(tg.paired_chat_id) : "");
       setVoice(prefs);
       setDevices(devs);
       if (!selectedMic) {
@@ -96,6 +114,79 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       unsubProgress?.();
     };
   }, []);
+
+
+  const handleDownloadSonurPack = async () => {
+    if (sonurDownloading) return;
+    setSonurDownloading(true);
+    setSonurNote("Чимэгэ Сонур 6 хоолойн багц татаж байна (~188 MB)…");
+    try {
+      const updated = await bridge.downloadSonurVoices();
+      setSonur(updated);
+      setSonurNote("Бүх 6 монгол хоолой амжилттай суулаа!");
+    } catch (e) {
+      setSonurNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSonurDownloading(false);
+    }
+  };
+
+  const handleSaveTelegram = async (overrideEnabled?: boolean) => {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgNote(null);
+    const nextEnabled = overrideEnabled ?? tgEnabled;
+    const parsedChat = tgChatIdInput.trim() ? Number(tgChatIdInput.trim()) : null;
+    const chatId = parsedChat !== null && Number.isFinite(parsedChat) ? Math.trunc(parsedChat) : null;
+    try {
+      const updated = await bridge.saveTelegramConfig(
+        nextEnabled,
+        tgTokenInput.trim() || null,
+        chatId
+      );
+      setTgStatus(updated);
+      setTgEnabled(updated.enabled);
+      setTgTokenInput("");
+      setTgChatIdInput(updated.paired_chat_id ? String(updated.paired_chat_id) : "");
+      setTgNote(
+        updated.bot_username
+          ? `Хадгаллаа · Холбогдсон: @${updated.bot_username}`
+          : "Telegram тохиргоо хадгаллаа"
+      );
+    } catch (e) {
+      setTgNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    if (tgBusy) return;
+    setTgBusy(true);
+    try {
+      const msg = await bridge.testTelegramMessage();
+      setTgNote(msg);
+    } catch (e) {
+      setTgNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const handleClearTelegram = async () => {
+    if (tgBusy) return;
+    setTgBusy(true);
+    try {
+      const cleared = await bridge.clearTelegramToken();
+      setTgStatus(cleared);
+      setTgEnabled(false);
+      setTgTokenInput("");
+      setTgChatIdInput("");
+      setTgNote("Telegram токен устгалаа");
+    } finally {
+      setTgBusy(false);
+    }
+  };
 
   const handleSaveKey = async (provider: string) => {
     const val = (inputs[provider] ?? "").trim();
@@ -413,6 +504,50 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
                 </span>
               </button>
             </div>
+              {sonur && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-medium text-[#111827]">
+                      Чимэгэ Сонур ONNX (Офлайн)
+                    </span>
+                    <span
+                      className={
+                        "text-[9.5px] font-semibold px-1.5 py-0.5 rounded " +
+                        (sonur.runtime_available && sonur.active_voice_ready
+                          ? "bg-emerald-500/12 text-emerald-700"
+                          : "bg-amber-500/12 text-amber-700")
+                      }
+                    >
+                      {sonur.runtime_available && sonur.active_voice_ready ? "Офлайн бэлэн" : "Онлайн нөөц"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Чимэгэ Сонур хоолой"
+                      value={voice.tts_voice ?? sonur.active_voice}
+                      onChange={(e) => void saveVoice({ ...voice, tts_voice: e.target.value })}
+                      className="flex-1 h-7 px-2 rounded-lg bg-white border border-[#111827]/10 text-[11px] text-[#111827] focus:outline-none focus:border-[#1764FF]"
+                    >
+                      {sonur.voices.map((v) => (
+                        <option key={v.id} value={v.id} disabled={!v.installed}>
+                          {v.name_mn} {v.installed ? "" : "(татаагүй)"}
+                        </option>
+                      ))}
+                    </select>
+                    {sonur.voices.some((v) => !v.installed) && (
+                      <button
+                        type="button"
+                        disabled={sonurDownloading}
+                        onClick={() => void handleDownloadSonurPack()}
+                        className="h-7 px-2 rounded-lg bg-white border border-[#1764FF]/30 text-[10px] font-semibold text-[#1764FF] hover:bg-[#1764FF]/10 transition disabled:opacity-50 shrink-0"
+                      >
+                        {sonurDownloading ? "Татаж…" : "6 хоолой"}
+                      </button>
+                    )}
+                  </div>
+                  {sonurNote && <div className="text-[10px] text-[#1764FF]">{sonurNote}</div>}
+                </div>
+              )}
             {speakNote && <div className="text-[10.5px] text-[#1764FF]">{speakNote}</div>}
           <div className="pt-1.5 border-t border-[#111827]/[0.06] flex items-center justify-between text-[11px]">
             <span className="text-[#8E8E93]">System Tray · Named Mutex</span>
@@ -425,6 +560,127 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Row 2.5: Telegram Bot Remote Control */}
+      <div className="rounded-2xl bg-white/85 border border-[#111827]/[0.07] shadow-[0_8px_24px_-16px_rgba(15,23,42,0.18)] p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-xl bg-[#1764FF]/10 text-[#1764FF] flex items-center justify-center">
+              <Send className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold text-[#111827]">Telegram Бот · Алсын удирдлага</div>
+              <div className="text-[10.5px] text-[#8E8E93]">
+                Гар утаснаасаа Telegram-аар команд илгээж компьютерээ удирдана (DPAPI шифрлэлттэй)
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={
+                "text-[10px] font-semibold px-2 py-0.5 rounded-full " +
+                (tgStatus?.connected
+                  ? "bg-emerald-500/12 text-emerald-700"
+                  : tgStatus?.last_error
+                    ? "bg-rose-500/12 text-rose-600"
+                    : "bg-[#111827]/[0.06] text-[#8E8E93]")
+              }
+            >
+              {tgStatus?.connected
+                ? `Холбогдсон: @${tgStatus.bot_username ?? "bot"}`
+                : tgStatus?.last_error
+                  ? "Алдаатай"
+                  : "Салсан"}
+            </span>
+            <button
+              type="button"
+              aria-label="Telegram бот идэвхжүүлэх"
+              aria-pressed={tgEnabled}
+              disabled={tgBusy}
+              onClick={() => {
+                const next = !tgEnabled;
+                setTgEnabled(next);
+                void handleSaveTelegram(next);
+              }}
+              className={`w-9 h-5 rounded-full p-0.5 transition flex items-center ${
+                tgEnabled ? "bg-[#1764FF] justify-end" : "bg-[#111827]/15 justify-start"
+              }`}
+            >
+              <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+          <div className="md:col-span-6 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">
+              Bot Token (@BotFather) {tgStatus?.has_token ? "· Хадгалагдсан" : ""}
+            </label>
+            <input
+              type="password"
+              value={tgTokenInput}
+              onChange={(e) => setTgTokenInput(e.target.value)}
+              placeholder={tgStatus?.has_token ? "•••••••••••• (шинэчлэх бол оруулна уу)" : "123456789:AAH..."}
+              className="w-full h-8 px-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] placeholder:text-[#8E8E93] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">
+              Зөвшөөрсөн Chat ID (сонголтоор)
+            </label>
+            <input
+              type="text"
+              value={tgChatIdInput}
+              onChange={(e) => setTgChatIdInput(e.target.value)}
+              placeholder="Хоосон бол /start-аар холбогдоно"
+              className="w-full h-8 px-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] placeholder:text-[#8E8E93] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+          <div className="md:col-span-2 flex items-end">
+            <button
+              type="button"
+              disabled={tgBusy}
+              onClick={() => void handleSaveTelegram()}
+              className="w-full h-8 px-2.5 rounded-xl bg-[#1764FF] text-white text-[11px] font-semibold hover:bg-[#1252D6] transition disabled:opacity-50"
+            >
+              {tgBusy ? "Шалгаж…" : "Шалгах & Хадгалах"}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#8E8E93]">
+          <span>
+            Хоосон үлдээвэл таны бот руу эхний <code className="px-1 py-0.5 rounded bg-[#F5F7FA] text-[#111827]">/start</code> илгээсэн утас автоматаар эзэмшигчээр холбогдоно.
+          </span>
+          <div className="flex items-center gap-1.5">
+            {tgStatus?.has_token && tgStatus?.paired_chat_id && (
+              <button
+                type="button"
+                disabled={tgBusy}
+                onClick={() => void handleTestTelegram()}
+                className="px-2 py-1 rounded-lg bg-[#F5F7FA] border border-[#1764FF]/25 text-[#1764FF] font-semibold hover:bg-[#1764FF]/10 transition"
+              >
+                Туршилтын мессеж илгээх
+              </button>
+            )}
+            {tgStatus?.has_token && (
+              <button
+                type="button"
+                disabled={tgBusy}
+                onClick={() => void handleClearTelegram()}
+                className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-600 font-semibold hover:bg-rose-500/15 transition"
+              >
+                Токен устгах
+              </button>
+            )}
+          </div>
+        </div>
+        {(tgNote || tgStatus?.last_error) && (
+          <div className={`text-[10.5px] ${tgStatus?.last_error && !tgNote ? "text-rose-600" : "text-[#1764FF]"}`}>
+            {tgNote ?? tgStatus?.last_error}
+          </div>
+        )}
       </div>
 
       {/* Row 3: DPAPI Vault + Cloud STT + RAINY STUDIO Official Contact */}
@@ -525,7 +781,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
               <RainyLogo variant="blue-circle" size={28} />
               <div>
                 <div className="text-xs font-bold tracking-[0.06em] text-[#111827]">RAINY STUDIO</div>
-                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.0.0 · Production</div>
+                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.1.0 · Production · Apache-2.0</div>
               </div>
             </div>
             <div className="text-right space-y-0.5 text-[11px] text-[#111827]">

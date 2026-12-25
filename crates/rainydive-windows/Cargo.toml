@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ort.workspace = true
+ureq.workspace = true
+zip.workspace = true
 rainydive-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -69,6 +69,15 @@ pub struct AppSettings {
     pub tts_volume: u8,
     #[serde(default)]
     pub tts_rate: i8,
+    /// Selected Chimege Sonur ONNX voice id (e.g. "female1_fast", "female1", "male1").
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+    /// Enable Telegram Bot remote control worker.
+    #[serde(default)]
+    pub telegram_enabled: bool,
+    /// Owner's paired Telegram chat ID (auto-paired on first /start when None).
+    #[serde(default)]
+    pub telegram_allowed_chat_id: Option<i64>,
 }
 
 fn default_true() -> bool {
@@ -77,6 +86,10 @@ fn default_true() -> bool {
 
 fn default_tts_volume() -> u8 {
     90
+}
+
+fn default_tts_voice() -> String {
+    "female1_fast".to_string()
 }
 
 impl Default for AppSettings {
@@ -95,6 +108,9 @@ impl Default for AppSettings {
             tts_enabled: true,
             tts_volume: 90,
             tts_rate: 0,
+            tts_voice: default_tts_voice(),
+            telegram_enabled: false,
+            telegram_allowed_chat_id: None,
         }
     }
 }

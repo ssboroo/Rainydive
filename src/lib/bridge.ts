@@ -27,7 +27,9 @@ import type {
   UiElementNode,
   VoicePrefs,
   VoiceState,
-  TranscriptEvent,  SpeechEngineStatus,
+  TranscriptEvent,  SonurStatus,
+  SpeechEngineStatus,
+  TelegramStatus,
   SpeechEngineTest,
 } from "./types";
 
@@ -1110,6 +1112,7 @@ export const bridge = {
         ttsEnabled: prefs.tts_enabled,
         ttsVolume: prefs.tts_volume,
         wakeWordEnabled: prefs.wake_word_enabled,
+        ttsVoice: prefs.tts_voice ?? null,
       });
     }
     simVoicePrefs = {
@@ -1214,6 +1217,75 @@ export const bridge = {
     }
     journalListeners.add(cb);
     return () => journalListeners.delete(cb);
+  },
+
+  async getSonurTtsStatus(): Promise<SonurStatus> {
+    if (isTauriRuntime()) return tauriInvoke("get_sonur_tts_status");
+    return {
+      runtime_available: true,
+      runtime_path: "bin/onnxruntime.dll",
+      active_voice: "female1_fast",
+      active_voice_ready: true,
+      tts_dir: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\tts",
+      voices: [
+        { id: "female1_fast", name_mn: "Эмэгтэй 1 · Хурдан (Бэлэн)", installed: true, bundled: true, tts_file: "female1_80.onnx", vocoder_file: "female1_80_vocoder.onnx" },
+        { id: "female1", name_mn: "Эмэгтэй 1 · Өндөр чанар", installed: false, bundled: false, tts_file: "female1.onnx", vocoder_file: "female1_vocoderv3.onnx" },
+        { id: "male1", name_mn: "Эрэгтэй 1 · Тод", installed: false, bundled: false, tts_file: "male1.onnx", vocoder_file: "male1_vocoderv3.onnx" },
+      ],
+    };
+  },
+
+  async downloadSonurVoices(): Promise<SonurStatus> {
+    if (isTauriRuntime()) return tauriInvoke("download_sonur_voices");
+    return this.getSonurTtsStatus();
+  },
+
+  async getTelegramStatus(): Promise<TelegramStatus> {
+    if (isTauriRuntime()) return tauriInvoke("get_telegram_status");
+    return {
+      enabled: false,
+      running: false,
+      connected: false,
+      has_token: false,
+      bot_username: null,
+      paired_chat_id: null,
+      last_error: null,
+      messages_handled: 0,
+    };
+  },
+
+  async saveTelegramConfig(
+    enabled: boolean,
+    token: string | null,
+    allowedChatId: number | null
+  ): Promise<TelegramStatus> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("save_telegram_config", {
+        enabled,
+        token: token && token.trim() ? token.trim() : null,
+        allowedChatId,
+      });
+    }
+    return {
+      enabled,
+      running: enabled,
+      connected: enabled,
+      has_token: Boolean(token),
+      bot_username: enabled ? "rainydive_bot" : null,
+      paired_chat_id: allowedChatId,
+      last_error: null,
+      messages_handled: 0,
+    };
+  },
+
+  async testTelegramMessage(): Promise<string> {
+    if (isTauriRuntime()) return tauriInvoke("test_telegram_message");
+    return "Туршилтын мессеж илгээлээ (preview).";
+  },
+
+  async clearTelegramToken(): Promise<TelegramStatus> {
+    if (isTauriRuntime()) return tauriInvoke("clear_telegram_token");
+    return this.getTelegramStatus();
   },
   ...simAgent,
 };

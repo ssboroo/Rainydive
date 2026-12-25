@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rainydive_core::{
@@ -9,18 +10,21 @@ use rainydive_core::{
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
     SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
     detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
+    authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
+    AuthDecision, TelegramStatus,
 };
 use rainydive_windows::{
     audio::{list_input_devices, AudioCaptureHandle, AudioDeviceInfo, AudioLevel, VadConfig},
     autostart::{is_autostart_enabled, set_autostart_enabled},
     control::{
-        adjust_system_volume, click_at, dictate_unicode, launch_app, send_calculator_expression,
-        wait_for_window_focus, VolumeAction,
+        adjust_system_volume, click_at, dictate_unicode, launch_app, open_url,
+        send_calculator_expression, send_ctrl_shortcut, wait_for_window_focus, VolumeAction,
     },
     grid::cell_center,
     hotkey::HotkeyListener,
     single_instance::SingleInstanceGuard,
     window::{apply_window_command, snap_foreground_window, SnapSide},
+    sonur_tts::{default_tts_dir, download_sonur_voice_pack, get_sonur_status, SonurStatus},
     tts::{TtsConfig, TtsSpeaker},
 };
 use std::sync::mpsc;
@@ -69,6 +73,8 @@ pub struct SharedState {
     pub capture: Mutex<Option<AudioCaptureHandle>>,
     pub tts: TtsSpeaker,
     pub voice_tx: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
+    pub telegram_status: Mutex<TelegramStatus>,
+    pub telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
     _hotkey: Mutex<Option<HotkeyListener>>,
     _single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
@@ -90,7 +96,20 @@ impl SharedState {
             enabled: settings.tts_enabled,
             rate: settings.tts_rate,
             volume: settings.tts_volume,
+            voice: settings.tts_voice.clone(),
         });
+        let has_tg_token = secrets
+            .get_secret("telegram_bot_token")
+            .ok()
+            .flatten()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+        let initial_tg = TelegramStatus {
+            enabled: settings.telegram_enabled,
+            has_token: has_tg_token,
+            paired_chat_id: settings.telegram_allowed_chat_id,
+            ..Default::default()
+        };
 
         Self {
             engine: Mutex::new(engine),
@@ -105,6 +124,8 @@ impl SharedState {
             capture: Mutex::new(None),
             tts,
             voice_tx: Mutex::new(None),
+            telegram_status: Mutex::new(initial_tg),
+            telegram_stop: Mutex::new(None),
             _hotkey: Mutex::new(None),
             _single_instance: Mutex::new(None),
         }
@@ -197,6 +218,152 @@ fn execute_command(
             Intent::OpenApp { app: target } => {
                 if let Ok(outcome) = launch_app(target, dry_run, &token) {
                     result.message_mn = outcome.detail_mn;
+                }
+            }
+            Intent::Calculate {
+                expression,
+                open_app,
+                computed_result,
+            } => {
+                if *open_app {
+                    let _ = launch_app(&AppTarget::Calculator, dry_run, &token);
+                    if !dry_run {
+                        let _ = wait_for_window_focus(
+                            &["calculator", "тооны машин", "calc"],
+                            3500,
+                            &token,
+                        );
+                    }
+                }
+                let calc_res = send_calculator_expression(expression, dry_run, &token);
+                result.message_mn = match (computed_result.as_deref(), calc_res) {
+                    (Some(ans), Ok(_)) if dry_run => {
+                        format!("[Dry-Run] Тооны машинд {} = {} бодох байсан", expression, ans)
+                    }
+                    (Some(ans), Ok(_)) => {
+                        format!("{} = {} (Тооны машинд бодлоо)", expression, ans)
+                    }
+                    (Some(ans), Err(_)) => {
+                        format!("{} = {}", expression, ans)
+                    }
+                    (None, Ok(outcome)) => outcome.detail_mn,
+                    (None, Err(err)) => format!("Тооцоолол амжилтгүй: {}", err),
+                };
+            }
+            Intent::OpenAndType { app: target, text, save } => {
+                let _ = launch_app(target, dry_run, &token);
+                if !dry_run {
+                    let hints: &[&str] = match target {
+                        AppTarget::Notepad => &["notepad", "тэмдэглэл", "untitled"],
+                        _ => &[target.display_mn()],
+                    };
+                    let _ = wait_for_window_focus(hints, 3000, &token);
+                }
+                match dictate_unicode(text, dry_run, false, &token) {
+                    Ok(_) if dry_run => {
+                        result.message_mn = format!(
+                            "[Dry-Run] {} нээгээд «{}» бичих байсан",
+                            target.display_mn(),
+                            text
+                        );
+                    }
+                    Ok(_) => {
+                        if *save {
+                            let _ = send_ctrl_shortcut(0x53, dry_run, &token);
+                            result.message_mn = format!(
+                                "{} нээгээд «{}» бичиж хадгалах цонх нээлээ",
+                                target.display_mn(),
+                                text
+                            );
+                        } else {
+                            result.message_mn = format!(
+                                "{} нээгээд «{}» бичлээ",
+                                target.display_mn(),
+                                text
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        result.message_mn = format!("Бичих үед алдаа гарлаа: {}", err);
+                    }
+                }
+            }
+            Intent::WebSearch { engine, query, url } => {
+                match open_url(url, dry_run, &token) {
+                    Ok(_) if dry_run => {
+                        result.message_mn = format!("[Dry-Run] {} дээр «{}» хайх байсан", engine, query);
+                    }
+                    Ok(_) => {
+                        result.message_mn = format!("{} дээр «{}» хайж нээлээ", engine, query);
+                    }
+                    Err(err) => {
+                        result.message_mn = format!("Хөтөч нээж чадсангүй: {}", err);
+                    }
+                }
+            }
+            Intent::AgentPlan { steps_hint, .. } if steps_hint.len() >= 2 => {
+                let mut completed_steps = Vec::new();
+                let mut last_app: Option<AppTarget> = None;
+                for sub in steps_hint {
+                    if token.is_cancelled() {
+                        break;
+                    }
+                    let sub_intent = rainydive_core::parse_command(sub, &phrases);
+                    match sub_intent {
+                        Intent::OpenApp { app: target } => {
+                            if let Ok(o) = launch_app(&target, dry_run, &token) {
+                                last_app = Some(target);
+                                completed_steps.push(o.detail_mn);
+                            }
+                        }
+                        Intent::Calculate { expression, open_app, computed_result } => {
+                            if open_app && !matches!(last_app, Some(AppTarget::Calculator)) {
+                                let _ = launch_app(&AppTarget::Calculator, dry_run, &token);
+                            }
+                            if !dry_run {
+                                let _ = wait_for_window_focus(&["calculator", "тооны машин", "calc"], 3500, &token);
+                            }
+                            let _ = send_calculator_expression(&expression, dry_run, &token);
+                            completed_steps.push(match computed_result {
+                                Some(ans) => format!("{} = {}", expression, ans),
+                                None => format!("{} бодлоо", expression),
+                            });
+                        }
+                        Intent::Dictate { text } => {
+                            if !dry_run {
+                                if let Some(AppTarget::Notepad) = last_app {
+                                    let _ = wait_for_window_focus(&["notepad", "тэмдэглэл", "untitled"], 3000, &token);
+                                }
+                            }
+                            if let Ok(o) = dictate_unicode(&text, dry_run, false, &token) {
+                                completed_steps.push(o.detail_mn);
+                            }
+                        }
+                        Intent::WebSearch { engine, query, url } => {
+                            if open_url(&url, dry_run, &token).is_ok() {
+                                completed_steps.push(format!("{} дээр «{}» хайлаа", engine, query));
+                            }
+                        }
+                        Intent::Volume { action } => {
+                            let vol = match action {
+                                VolumeCommand::Up { steps } => VolumeAction::Up(steps),
+                                VolumeCommand::Down { steps } => VolumeAction::Down(steps),
+                                VolumeCommand::MuteToggle => VolumeAction::MuteToggle,
+                            };
+                            if let Ok(msg) = volume_with_dry_run(vol, dry_run, &token) {
+                                completed_steps.push(msg);
+                            }
+                        }
+                        Intent::Window { command: wcmd } => {
+                            if let Ok(msg) = apply_window_command(&wcmd, dry_run, &token) {
+                                completed_steps.push(msg);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !completed_steps.is_empty() {
+                    result.message_mn = completed_steps.join(" → ");
                 }
             }
             Intent::Dictate { text } => {
@@ -393,7 +560,7 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
         let resolved = resolve_model_filename(&state.models, &settings.offline_speech_model);
         let model_installed = resolved.is_some();
-        let filename = resolved.unwrap_or_else(|| "ggml-large-v3-turbo-q5_0.bin".to_string());
+        let filename = resolved.unwrap_or_else(|| "ggml-whisper-small-mn-q5_0.bin".to_string());
 
         if !runner.sidecar_available() {
             set_audio_status(
@@ -495,6 +662,7 @@ pub struct VoicePrefs {
     pub tts_enabled: bool,
     pub tts_volume: u8,
     pub wake_word_enabled: bool,
+    pub tts_voice: String,
 }
 
 fn voice_prefs_of(state: &SharedState) -> VoicePrefs {
@@ -503,6 +671,7 @@ fn voice_prefs_of(state: &SharedState) -> VoicePrefs {
         tts_enabled: settings.tts_enabled,
         tts_volume: settings.tts_volume.min(100),
         wake_word_enabled: settings.wake_word_enabled,
+        tts_voice: settings.tts_voice,
     }
 }
 
@@ -516,6 +685,7 @@ fn set_voice_prefs(
     tts_enabled: bool,
     tts_volume: u8,
     wake_word_enabled: bool,
+    tts_voice: Option<String>,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<VoicePrefs, String> {
@@ -523,17 +693,370 @@ fn set_voice_prefs(
     settings.tts_enabled = tts_enabled;
     settings.tts_volume = tts_volume.min(100);
     settings.wake_word_enabled = wake_word_enabled;
+    if let Some(v) = tts_voice.filter(|s| !s.trim().is_empty()) {
+        settings.tts_voice = v;
+    }
     state
         .personal
         .save_settings(&settings)
         .map_err(|e| e.to_string())?;
-    let mut cfg = state.tts.config();
-    cfg.enabled = settings.tts_enabled;
-    cfg.volume = settings.tts_volume;
-    cfg.rate = settings.tts_rate;
-    state.tts.set_config(cfg);
+    state.tts.set_config(TtsConfig {
+        enabled: settings.tts_enabled,
+        rate: settings.tts_rate,
+        volume: settings.tts_volume,
+        voice: settings.tts_voice.clone(),
+    });
     emit_state(&app, &state);
     Ok(voice_prefs_of(&state))
+}
+
+#[tauri::command]
+fn get_sonur_tts_status(state: State<'_, Arc<SharedState>>) -> SonurStatus {
+    let settings = state.personal.load_settings();
+    get_sonur_status(&settings.tts_voice)
+}
+
+#[tauri::command]
+async fn download_sonur_voices(state: State<'_, Arc<SharedState>>) -> Result<SonurStatus, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let token = st.stop.token();
+        let dest = default_tts_dir();
+        let _ = download_sonur_voice_pack(&dest, &token)?;
+        let settings = st.personal.load_settings();
+        Ok(get_sonur_status(&settings.tts_voice))
+    })
+    .await
+    .map_err(|e| format!("TTS татах процесс алдаа: {e}"))?
+}
+
+// ============================================================================
+// Telegram Bot Remote Control Worker (DPAPI-encrypted token, owner auto-pair)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+struct TelegramCommandEvent {
+    chat_id: i64,
+    from: Option<String>,
+    command: String,
+    reply: String,
+}
+
+fn stop_telegram_worker(state: &SharedState) {
+    if let Ok(mut slot) = state.telegram_stop.lock() {
+        if let Some(flag) = slot.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    if let Ok(mut st) = state.telegram_status.lock() {
+        st.running = false;
+        st.connected = false;
+    }
+}
+
+fn start_telegram_worker(app: AppHandle, state: Arc<SharedState>) {
+    stop_telegram_worker(&state);
+
+    let settings = state.personal.load_settings();
+    let token_opt = state
+        .secrets
+        .get_secret("telegram_bot_token")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    {
+        if let Ok(mut st) = state.telegram_status.lock() {
+            st.enabled = settings.telegram_enabled;
+            st.has_token = token_opt.is_some();
+            st.paired_chat_id = settings.telegram_allowed_chat_id;
+            st.last_error = None;
+        }
+    }
+
+    if !settings.telegram_enabled {
+        return;
+    }
+    let Some(bot_token) = token_opt else {
+        return;
+    };
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.telegram_stop.lock() {
+        *slot = Some(Arc::clone(&stop_flag));
+    }
+    if let Ok(mut st) = state.telegram_status.lock() {
+        st.running = true;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("rainydive-telegram".into())
+        .spawn(move || {
+            let mut offset: i64 = 0;
+            let mut backoff_secs: u64 = 2;
+
+            // Verify token first
+            match verify_bot_token(&bot_token) {
+                Ok(info) => {
+                    if let Ok(mut st) = state.telegram_status.lock() {
+                        st.connected = true;
+                        st.bot_username = Some(info.username);
+                        st.last_error = None;
+                    }
+                    let _ = app.emit("rainydive://telegram-status", state.telegram_status.lock().unwrap().clone());
+                }
+                Err(err) => {
+                    if let Ok(mut st) = state.telegram_status.lock() {
+                        st.connected = false;
+                        st.running = false;
+                        st.last_error = Some(err);
+                    }
+                    let _ = app.emit("rainydive://telegram-status", state.telegram_status.lock().unwrap().clone());
+                    return;
+                }
+            }
+
+            while !stop_flag.load(Ordering::SeqCst) {
+                match get_updates(&bot_token, offset, 25) {
+                    Ok(updates) => {
+                        backoff_secs = 2;
+                        if let Ok(mut st) = state.telegram_status.lock() {
+                            st.connected = true;
+                            st.last_error = None;
+                        }
+                        for upd in updates {
+                            offset = upd.update_id + 1;
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let mut cur_settings = state.personal.load_settings();
+                            match authorize_or_pair(cur_settings.telegram_allowed_chat_id, upd.chat_id) {
+                                AuthDecision::Rejected => {
+                                    let _ = send_message(
+                                        &bot_token,
+                                        upd.chat_id,
+                                        "Зөвшөөрөлгүй хэрэглэгч. Энэ Rainydive бот өөр эзэмшигчтэй холбогдсон байна.",
+                                    );
+                                    continue;
+                                }
+                                AuthDecision::Paired(cid) => {
+                                    cur_settings.telegram_allowed_chat_id = Some(cid);
+                                    let _ = state.personal.save_settings(&cur_settings);
+                                    if let Ok(mut st) = state.telegram_status.lock() {
+                                        st.paired_chat_id = Some(cid);
+                                    }
+                                    let _ = send_message(
+                                        &bot_token,
+                                        cid,
+                                        &format!(
+                                            "Таны утас (Chat ID: {}) RAINYDIVE-тэй амжилттай холбогдлоо!
+
+{}",
+                                            cid,
+                                            telegram_help_text()
+                                        ),
+                                    );
+                                    if upd.text.as_deref().map(|t| t.starts_with("/start")).unwrap_or(false) {
+                                        continue;
+                                    }
+                                }
+                                AuthDecision::Authorized => {}
+                            }
+
+                            if upd.is_voice && upd.text.is_none() {
+                                let _ = send_message(
+                                    &bot_token,
+                                    upd.chat_id,
+                                    "Дуут мессеж хүлээн авлаа. Одоогоор командыг бичгээр илгээнэ үү (жишээ: «Тооны машин нээгээд 25+75 бод»).",
+                                );
+                                continue;
+                            }
+
+                            let Some(text) = upd.text else {
+                                continue;
+                            };
+
+                            let reply = if text.starts_with("/start") || text.starts_with("/help") {
+                                telegram_help_text().to_string()
+                            } else if text.starts_with("/status") {
+                                let snap = state.snapshot();
+                                format!(
+                                    "RAINYDIVE v2.1.0 төлөв:
+• Горим: {:?}
+• Төлөв: {:?}
+• Яаралтай зогсоолт: {}
+• Алхам: {}/{}",
+                                    snap.mode,
+                                    snap.agent_state,
+                                    if snap.emergency_stopped { "Тийм" } else { "Үгүй" },
+                                    snap.steps_used,
+                                    snap.step_budget
+                                )
+                            } else {
+                                match execute_command(&text, &app, &state) {
+                                    Ok(res) => {
+                                        if cur_settings.tts_enabled {
+                                            let tok = state.stop.token();
+                                            state.tts.speak(&res.message_mn, &tok);
+                                        }
+                                        format!("Гүйцэтгэлээ:
+{}", res.message_mn)
+                                    }
+                                    Err(err) => format!("Алдаа гарлаа: {}", err),
+                                }
+                            };
+
+                            let _ = send_message(&bot_token, upd.chat_id, &reply);
+                            if let Ok(mut st) = state.telegram_status.lock() {
+                                st.messages_handled += 1;
+                            }
+                            let _ = app.emit(
+                                "rainydive://telegram-command",
+                                TelegramCommandEvent {
+                                    chat_id: upd.chat_id,
+                                    from: upd.from_username,
+                                    command: text,
+                                    reply,
+                                },
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut st) = state.telegram_status.lock() {
+                            st.connected = false;
+                            st.last_error = Some(err);
+                        }
+                        for _ in 0..(backoff_secs * 5) {
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                        backoff_secs = (backoff_secs * 2).min(30);
+                    }
+                }
+            }
+            if let Ok(mut st) = state.telegram_status.lock() {
+                st.running = false;
+                st.connected = false;
+            }
+        });
+}
+
+#[tauri::command]
+fn get_telegram_status(state: State<'_, Arc<SharedState>>) -> TelegramStatus {
+    let settings = state.personal.load_settings();
+    let has_token = state
+        .secrets
+        .get_secret("telegram_bot_token")
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let mut st = state.telegram_status.lock().unwrap().clone();
+    st.enabled = settings.telegram_enabled;
+    st.has_token = has_token;
+    st.paired_chat_id = settings.telegram_allowed_chat_id;
+    st
+}
+
+#[tauri::command]
+async fn save_telegram_config(
+    enabled: bool,
+    token: Option<String>,
+    allowed_chat_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<TelegramStatus, String> {
+    let st = Arc::clone(&state);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = st.personal.load_settings();
+        if let Some(new_tok) = token.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            let info = verify_bot_token(&new_tok)?;
+            st.secrets
+                .set_secret("telegram_bot_token", &new_tok)
+                .map_err(|e| format!("Токен шифрлэн хадгалж чадсангүй: {e}"))?;
+            if let Ok(mut guard) = st.telegram_status.lock() {
+                guard.bot_username = Some(info.username);
+                guard.last_error = None;
+            }
+        }
+        settings.telegram_enabled = enabled;
+        settings.telegram_allowed_chat_id = allowed_chat_id;
+        st.personal
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+
+        if enabled {
+            start_telegram_worker(app_clone.clone(), Arc::clone(&st));
+        } else {
+            stop_telegram_worker(&st);
+        }
+        emit_state(&app_clone, &st);
+
+        let has_token = st
+            .secrets
+            .get_secret("telegram_bot_token")
+            .ok()
+            .flatten()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let mut out = st.telegram_status.lock().unwrap().clone();
+        out.enabled = settings.telegram_enabled;
+        out.has_token = has_token;
+        out.paired_chat_id = settings.telegram_allowed_chat_id;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Telegram тохиргоо хадгалах алдаа: {e}"))?
+}
+
+#[tauri::command]
+async fn test_telegram_message(state: State<'_, Arc<SharedState>>) -> Result<String, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = st.personal.load_settings();
+        let token = st
+            .secrets
+            .get_secret("telegram_bot_token")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Telegram Bot токен хадгалагдаагүй байна.".to_string())?;
+        let chat_id = settings
+            .telegram_allowed_chat_id
+            .ok_or_else(|| "Chat ID холбогдоогүй байна. Эхлээд бот руугаа /start илгээнэ үү.".to_string())?;
+        send_message(
+            &token,
+            chat_id,
+            "RAINYDIVE v2.1.0: Telegram алсын удирдлага амжилттай холбогдлоо!",
+        )?;
+        Ok(format!("Туршилтын мессеж Chat ID {} руу илгээлээ.", chat_id))
+    })
+    .await
+    .map_err(|e| format!("Telegram тест алдаа: {e}"))?
+}
+
+#[tauri::command]
+fn clear_telegram_token(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<TelegramStatus, String> {
+    stop_telegram_worker(&state);
+    let _ = state.secrets.set_secret("telegram_bot_token", "");
+    let mut settings = state.personal.load_settings();
+    settings.telegram_enabled = false;
+    settings.telegram_allowed_chat_id = None;
+    state
+        .personal
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.telegram_status.lock() {
+        *guard = TelegramStatus::default();
+    }
+    emit_state(&app, &state);
+    Ok(TelegramStatus::default())
 }
 
 #[tauri::command]
@@ -1353,6 +1876,9 @@ pub fn run() {
                 }),
             );
             *shared_for_setup._hotkey.lock().unwrap() = Some(listener);
+
+            // 3. Auto-start Telegram Bot remote control worker if enabled
+            start_telegram_worker(app.handle().clone(), Arc::clone(&shared_for_setup));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1395,6 +1921,12 @@ pub fn run() {
             speak_test,
             get_speech_engine_status,
             test_speech_engine,
+            get_sonur_tts_status,
+            download_sonur_voices,
+            get_telegram_status,
+            save_telegram_config,
+            test_telegram_message,
+            clear_telegram_token,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");

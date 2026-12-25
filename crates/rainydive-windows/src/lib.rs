@@ -4,6 +4,7 @@ pub mod control;
 pub mod grid;
 pub mod hotkey;
 pub mod single_instance;
+pub mod sonur_tts;
 pub mod tts;
 pub mod uia;
 pub mod vision;

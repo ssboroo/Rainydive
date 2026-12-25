@@ -94,8 +94,10 @@ pub fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<bool, SpeechE
     Ok(actual == expected)
 }
 
-/// Catalog id of the recommended high-accuracy Mongolian Whisper model (ggml-large-v3-turbo-q5_0.bin).
-pub const DEFAULT_MODEL_ID: &str = "whisper-large-v3-turbo-mn";
+/// Catalog id of the #1 bundled Mongolian fine-tuned Whisper model (Blgn94/whisper-small-mn Q5_0).
+pub const DEFAULT_MODEL_ID: &str = "whisper-mn-finetuned";
+/// Catalog id of the optional multilingual Whisper Large-v3 Turbo model (ggml-large-v3-turbo-q5_0.bin).
+pub const TURBO_MODEL_ID: &str = "whisper-large-v3-turbo-mn";
 /// Catalog id of the medium multilingual Whisper model (ggml-small.bin).
 pub const SMALL_MODEL_ID: &str = "whisper-small-mn";
 /// Catalog id of the lightweight fallback Whisper model (ggml-tiny.bin).
@@ -124,12 +126,21 @@ fn catalog_defs() -> Vec<CatalogDef> {
     vec![
         CatalogDef {
             id: DEFAULT_MODEL_ID,
-            name_mn: "Whisper Large-v3 Turbo · Монгол (Зөвлөмж)",
+            name_mn: "Whisper Монгол · Тусгай сургалттай (Зөвлөмж · Бэлэн)",
+            filename: "ggml-whisper-small-mn-q5_0.bin",
+            expected_sha256: "",
+            download_url: "",
+            experimental: false,
+            note_mn: "Монгол хэлэнд тусгайлан сургасан Blgn94/whisper-small-mn (Q5_0) · ~167 MB · суулгагчтай хамт бэлэн орсон",
+        },
+        CatalogDef {
+            id: TURBO_MODEL_ID,
+            name_mn: "Whisper Large-v3 Turbo · Олон хэл",
             filename: "ggml-large-v3-turbo-q5_0.bin",
             expected_sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
             download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
             experimental: false,
-            note_mn: "Өндөр нарийвчлалтай Whisper Large-v3 Turbo (Q5_0) · ~574 MB · монгол яриаг хамгийн сайн танина",
+            note_mn: "Том олон хэлний Whisper Large-v3 Turbo (Q5_0) · ~574 MB · англи/монгол холимог ярианд тохиромжтой",
         },
         CatalogDef {
             id: SMALL_MODEL_ID,
@@ -162,16 +173,73 @@ fn catalog_defs() -> Vec<CatalogDef> {
 }
 
 /// Manages offline Mongolian ASR models (Whisper MN default, Moonshine MN experimental).
+/// Discover bundled read-only model directories shipped alongside the executable.
+pub fn bundled_models_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(env_dir) = std::env::var("RAINYDIVE_BUNDLED_MODELS_DIR") {
+        let p = PathBuf::from(env_dir.trim());
+        if !p.as_os_str().is_empty() && p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir.join("models"),
+                exe_dir.join("resources").join("models"),
+                exe_dir.join("..").join("resources").join("models"),
+            ] {
+                if candidate.is_dir() && !dirs.contains(&candidate) {
+                    dirs.push(candidate);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelManager {
     models_dir: PathBuf,
+    bundled_dirs: Vec<PathBuf>,
 }
 
 impl ModelManager {
     pub fn new(models_dir: impl Into<PathBuf>) -> Self {
         Self {
             models_dir: models_dir.into(),
+            bundled_dirs: bundled_models_dirs(),
         }
+    }
+
+    pub fn with_bundled_dirs(models_dir: impl Into<PathBuf>, bundled_dirs: Vec<PathBuf>) -> Self {
+        Self {
+            models_dir: models_dir.into(),
+            bundled_dirs,
+        }
+    }
+
+    pub fn bundled_dirs(&self) -> &[PathBuf] {
+        &self.bundled_dirs
+    }
+
+    /// Resolve a model filename across the user's models_dir first, then bundled dirs.
+    pub fn resolve_model_path(&self, filename: &str) -> Option<PathBuf> {
+        let direct = PathBuf::from(filename);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct);
+        }
+        let user_path = self.models_dir.join(filename);
+        if fs::metadata(&user_path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+            return Some(user_path);
+        }
+        for dir in &self.bundled_dirs {
+            let p = dir.join(filename);
+            if fs::metadata(&p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+                return Some(p);
+            }
+        }
+        None
     }
 
     pub fn default_dir() -> PathBuf {
@@ -203,7 +271,8 @@ impl ModelManager {
         catalog_defs()
             .into_iter()
             .map(|def| {
-                let path = self.models_dir.join(def.filename);
+                let resolved = self.resolve_model_path(def.filename);
+                let path = resolved.unwrap_or_else(|| self.models_dir.join(def.filename));
                 let meta = fs::metadata(&path).ok();
                 let download_url = if def.id == CUSTOM_MODEL_ID {
                     std::env::var(CUSTOM_MODEL_URL_ENV)
@@ -241,7 +310,7 @@ impl ModelManager {
                 return Some(m.clone());
             }
         }
-        for id in [CUSTOM_MODEL_ID, DEFAULT_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID] {
+        for id in [CUSTOM_MODEL_ID, DEFAULT_MODEL_ID, TURBO_MODEL_ID, SMALL_MODEL_ID, FAST_MODEL_ID] {
             if let Some(m) = models.iter().find(|m| m.id == id && m.installed) {
                 return Some(m.clone());
             }
@@ -524,6 +593,10 @@ pub fn default_threads() -> usize {
 /// to boost recognition accuracy for Mongolian Cyrillic and Rainydive commands.
 pub const MONGOLIAN_WHISPER_PROMPT: &str = "Рэйни, тооны машин нээ, тэмдэглэл нээ, дуу чангал, дуу багасга, цонх зүүн наа, цонх баруун наа, файл хайх, сайн байна уу";
 
+/// Build real whisper-cli arguments for Mongolian transcription.
+/// NOTE: We deliberately do NOT pass Cyrillic `--prompt` via CLI argv because Windows
+/// `whisper-cli.exe` uses ANSI `main(int argc, char** argv)`, which corrupts Cyrillic
+/// arguments into literal `?????` and poisons Whisper's decoder.
 pub fn whisper_cli_args(model_path: &Path, wav_path: &Path, threads: usize) -> Vec<OsString> {
     vec![
         OsString::from("-m"),
@@ -533,13 +606,24 @@ pub fn whisper_cli_args(model_path: &Path, wav_path: &Path, threads: usize) -> V
         OsString::from("-l"),
         OsString::from("mn"),
         OsString::from("--no-timestamps"),
-        OsString::from("--best-of"),
-        OsString::from("5"),
-        OsString::from("--prompt"),
-        OsString::from(MONGOLIAN_WHISPER_PROMPT),
         OsString::from("-t"),
         OsString::from(threads.clamp(1, 8).to_string()),
     ]
+}
+
+/// Build whisper-cli arguments that also write guaranteed UTF-8 output to `<out_prefix>.txt`
+/// via `-otxt -of <out_prefix>` (avoids Windows console/CRT ANSI codepage corruption on stdout).
+pub fn whisper_cli_args_with_output(
+    model_path: &Path,
+    wav_path: &Path,
+    out_prefix: &Path,
+    threads: usize,
+) -> Vec<OsString> {
+    let mut args = whisper_cli_args(model_path, wav_path, threads);
+    args.push(OsString::from("-otxt"));
+    args.push(OsString::from("-of"));
+    args.push(out_prefix.as_os_str().to_os_string());
+    args
 }
 
 /// Build a multipart/form-data payload for OpenAI-compatible Whisper transcription endpoints
@@ -888,26 +972,42 @@ impl OfflineSpeechRunner {
             return Err(SpeechError::Cancelled);
         }
         let bin = self.binary.as_ref().ok_or(SpeechError::SidecarMissing)?;
-        let model_path = self.models_dir.join(model_filename);
-        if !model_path.is_file() {
-            return Err(SpeechError::ProcessFailed(format!(
-                "Монгол загвар ({}) олдсонгүй",
-                model_filename
-            )));
-        }
+        let mgr = ModelManager::new(&self.models_dir);
+        let model_path = mgr.resolve_model_path(model_filename).ok_or_else(|| {
+            SpeechError::ProcessFailed(format!("Монгол загвар ({}) олдсонгүй", model_filename))
+        })?;
+
+        let out_prefix = std::env::temp_dir().join(format!(
+            "rainydive-out-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let out_txt = PathBuf::from(format!("{}.txt", out_prefix.display()));
 
         let mut cmd = Command::new(&bin.path);
-        cmd.args(whisper_cli_args(&model_path, wav_path, default_threads()));
+        cmd.args(whisper_cli_args_with_output(
+            &model_path,
+            wav_path,
+            &out_prefix,
+            default_threads(),
+        ));
         if let Some(dir) = bin.path.parent() {
             cmd.current_dir(dir);
         }
         let (ok, stdout, stderr) = run_child(cmd, self.timeout, cancel)?;
+        let file_text = fs::read_to_string(&out_txt).ok();
+        let _ = fs::remove_file(&out_txt);
+
         if !ok {
             let err = String::from_utf8_lossy(&stderr).trim().to_string();
             return Err(SpeechError::ProcessFailed(err.chars().take(300).collect()));
         }
 
-        let text = clean_whisper_output(&String::from_utf8_lossy(&stdout));
+        let raw = file_text.unwrap_or_else(|| String::from_utf8_lossy(&stdout).into_owned());
+        let text = clean_whisper_output(&raw);
         Ok(Self::gate_transcript(&text, require_wake_word))
     }
 }
@@ -1057,14 +1157,21 @@ mod tests {
 
     #[test]
     fn builds_whisper_cli_arguments_for_mongolian() {
-        let args = whisper_cli_args(Path::new("/m/ggml-small.bin"), Path::new("/tmp/a.wav"), 4);
+        let args = whisper_cli_args_with_output(
+            Path::new("/m/ggml-whisper-small-mn-q5_0.bin"),
+            Path::new("/tmp/a.wav"),
+            Path::new("/tmp/out_123"),
+            4,
+        );
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
-        assert!(args.windows(2).any(|w| w == ["-m", "/m/ggml-small.bin"]));
+        assert!(args.windows(2).any(|w| w == ["-m", "/m/ggml-whisper-small-mn-q5_0.bin"]));
         assert!(args.windows(2).any(|w| w == ["-f", "/tmp/a.wav"]));
         assert!(args.windows(2).any(|w| w == ["-l", "mn"]));
         assert!(args.contains(&"--no-timestamps".to_string()));
-        assert!(args.windows(2).any(|w| w == ["--best-of", "5"]));
-        assert!(args.windows(2).any(|w| w == ["--prompt", MONGOLIAN_WHISPER_PROMPT]));
+        assert!(args.contains(&"-otxt".to_string()));
+        assert!(args.windows(2).any(|w| w == ["-of", "/tmp/out_123"]));
+        // Never pass Cyrillic --prompt on CLI (Windows ANSI argv turns it into ?????)
+        assert!(!args.contains(&"--prompt".to_string()));
         assert!(args.windows(2).any(|w| w == ["-t", "4"]));
         let joined = args.join(" ");
         assert!(joined.contains("-l mn"));
@@ -1151,7 +1258,7 @@ mod tests {
         let none = detect_engine_status_with(&mgr, None, None);
         assert!(!none.ready);
         assert_eq!(none.binary_kind, "missing");
-        assert_eq!(none.active_model_id, "whisper-large-v3-turbo-mn");
+        assert_eq!(none.active_model_id, "whisper-mn-finetuned");
         assert!(none.hint_mn.contains("олдсонгүй"));
 
         let missing_binary = detect_engine_status_with(&mgr, None, None);
@@ -1200,8 +1307,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let models = ModelManager::new(dir.path()).list_models();
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["whisper-large-v3-turbo-mn", "whisper-small-mn", "whisper-tiny-mn", "rainy-mn-custom"]);
-        for m in models.iter().filter(|m| m.id != "rainy-mn-custom") {
+        assert_eq!(ids, vec!["whisper-mn-finetuned", "whisper-large-v3-turbo-mn", "whisper-small-mn", "whisper-tiny-mn", "rainy-mn-custom"]);
+        for m in models.iter().filter(|m| m.id != "rainy-mn-custom" && m.id != "whisper-mn-finetuned") {
             assert_eq!(m.expected_sha256.len(), 64, "{}", m.id);
             assert!(m.expected_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(m.download_url.starts_with("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"));

@@ -102,6 +102,21 @@ pub enum Intent {
     ListFiles { category: FileCategory, folder: Option<String> },
     OpenFolder { folder: String },
     OpenApp { app: AppTarget },
+    Calculate {
+        expression: String,
+        open_app: bool,
+        computed_result: Option<String>,
+    },
+    OpenAndType {
+        app: AppTarget,
+        text: String,
+        save: bool,
+    },
+    WebSearch {
+        engine: String,
+        query: String,
+        url: String,
+    },
     Window { command: WindowCommand },
     Volume { action: VolumeCommand },
     Dictate { text: String },
@@ -184,7 +199,7 @@ fn is_multi_step(norm: &str) -> bool {
     contains_any(
         norm,
         &[
-            " дараа нь ", " тэгээд ", " мөн ", " болоод ",
+            " дараа нь ", " тэгээд ", " хийгээд ", " ороод ", " мөн ", " болоод ",
             " daraa ni ", " tegeed ", " then ", " and then ",
         ],
     )
@@ -267,8 +282,25 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
+    // Web search: "Google дээр ... хай", "YouTube дээр ... хай", "Хөтөч нээгээд ... хай"
+    if let Some((engine, query, url)) = parse_web_search(&cleaned) {
+        return Intent::WebSearch { engine, query, url };
+    }
+
+    // Prefer direct Calculate / OpenAndType intents over generic AgentPlan
+    if contains_any(&cleaned, &["тооны машин", "тоны машин", "калькулятор", "calculator", "tooni mashin"]) {
+        if let Some(expr) = extract_math_expression(&cleaned) {
+            let computed = eval_math_expression(&expr).map(format_math_result);
+            return Intent::Calculate {
+                expression: expr,
+                open_app: true,
+                computed_result: computed,
+            };
+        }
+    }
+
     if is_multi_step(&cleaned) {
-        let split_markers = [" дараа нь ", " тэгээд ", " daraa ni ", " tegeed ", " and then ", " then "];
+        let split_markers = [" дараа нь ", " тэгээд ", " хийгээд ", " ороод ", " мөн ", " болоод ", " daraa ni ", " tegeed ", " and then ", " then "];
         let mut steps = vec![cleaned.clone()];
         for m in split_markers {
             if cleaned.contains(m) {
@@ -383,12 +415,51 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
-    if contains_any(&cleaned, &["тооны машин", "калькулятор", "tooni mashin", "calculator", "calc"]) {
-        return Intent::OpenApp {
-            app: AppTarget::Calculator,
-        };
+    // Multi-step Calculator: "Тооны машин нээгээд 25+75 бод", "Тооны машин нээгээд 120 үржих 5 бод",
+    // "Тооны машин нээгээд хорин тав дээр далан тавыг нэм", or direct "25+75 бод"
+    let mentions_calc = contains_any(
+        &cleaned,
+        &[
+            "тооны машин",
+            "тоны машин",
+            "калькулятор",
+            "tooni mashin",
+            "calculator",
+            "calc",
+        ],
+    );
+    let mentions_compute = contains_any(
+        &cleaned,
+        &[
+            "бод", "тооц", "нэм", "хас", "үрж", "хуваа", "дээр",
+            "calculate", "compute", "+", "-", "*", "/", "×", "÷", "=",
+        ],
+    );
+    if mentions_calc || mentions_compute {
+        if let Some(expr) = extract_math_expression(&cleaned) {
+            let computed = eval_math_expression(&expr).map(format_math_result);
+            return Intent::Calculate {
+                expression: expr,
+                open_app: true,
+                computed_result: computed,
+            };
+        }
+        if mentions_calc {
+            return Intent::OpenApp {
+                app: AppTarget::Calculator,
+            };
+        }
     }
+
+    // Multi-step Notepad: "Тэмдэглэл нээгээд сайн байна уу бич" / "Notepad нээгээд ... бич"
     if contains_any(&cleaned, &["тэмдэглэл", "нотпад", "notepad", "temdeglel"]) {
+        if let Some((text, save)) = extract_open_and_type_text(&cleaned) {
+            return Intent::OpenAndType {
+                app: AppTarget::Notepad,
+                text,
+                save,
+            };
+        }
         return Intent::OpenApp {
             app: AppTarget::Notepad,
         };
@@ -455,11 +526,383 @@ fn parse_volume_command(cleaned: &str) -> Option<VolumeCommand> {
     }
     if contains_any(
         cleaned,
-        &["чанга", "ихэсгэ", "нэмэ", "өсгө", "up", "changa", "nem"],
+        &["чанга", "ч ангал", "ихэсгэ", "нэмэ", "өсгө", "up", "changa", "nem"],
     ) {
         return Some(VolumeCommand::Up { steps });
     }
     None
+}
+
+
+/// Extract text to type from commands like "Тэмдэглэл нээгээд сайн байна уу бич" or "Notepad нээгээд hello гэж бич".
+fn extract_open_and_type_text(cleaned: &str) -> Option<(String, bool)> {
+    let has_type_verb = contains_any(cleaned, &["бич", "bich", "type "]);
+    if !has_type_verb {
+        return None;
+    }
+    let save = contains_any(cleaned, &["хадгал", "hadgal", "save"]);
+    let after_open = ["нээгээд ", "нээж ", "neegeed ", "open and type ", "open "]
+        .iter()
+        .find_map(|m| cleaned.split_once(m).map(|(_, r)| r))
+        .unwrap_or(cleaned);
+    let mut text = after_open.trim().to_string();
+    for suffix in [
+        " гэж бичээд хадгал",
+        " бичээд хадгал",
+        " гэж бичээд өг",
+        " гэж бич",
+        " бичээд өг",
+        " бичээрэй",
+        " бич",
+        " bich",
+    ] {
+        if let Some(stripped) = text.strip_suffix(suffix) {
+            text = stripped.trim().to_string();
+            break;
+        }
+    }
+    let text = text.trim_matches(|c| c == '"' || c == '\'' || c == '«' || c == '»').trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some((text, save))
+    }
+}
+
+/// Percent-encode a UTF-8 query string for Google / YouTube search URLs.
+pub fn percent_encode_query(q: &str) -> String {
+    let mut out = String::with_capacity(q.len() * 3);
+    for b in q.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+/// Parse web search intents like "Хөтөч нээгээд монгол цаг агаар хай",
+/// "Google дээр Rust хай", "YouTube дээр монгол дуу хай".
+pub fn parse_web_search(cleaned: &str) -> Option<(String, String, String)> {
+    let is_youtube = contains_any(cleaned, &["youtube", "юүтүб", "ютүб", "ютуб"]);
+    let is_google = contains_any(cleaned, &["google", "гүүгл", "гугл"]);
+    let is_browser = contains_any(cleaned, &["хөтөч", "браузер", "browser", "chrome", "edge"]);
+    let has_search = contains_any(cleaned, &["хай", "search", "олуул", "үз"]);
+    if !has_search || !(is_youtube || is_google || is_browser) {
+        return None;
+    }
+
+    let mut q = cleaned.to_string();
+    for marker in [
+        " дээр ", " нээгээд ", " ороод ", " руу ороод ", " -аас ",
+        "youtube ", "юүтүб ", "ютүб ", "ютуб ",
+        "google ", "гүүгл ", "гугл ",
+        "хөтөч ", "браузер ", "browser ",
+    ] {
+        if let Some((_, rest)) = q.split_once(marker) {
+            q = rest.trim().to_string();
+        }
+    }
+    for suffix in [" гэж хайгаад өг", " гэж хай", " хайгаад өг", " хайж өг", " хайх", " хай", " search"] {
+        if let Some(stripped) = q.strip_suffix(suffix) {
+            q = stripped.trim().to_string();
+            break;
+        }
+    }
+    let query = q.trim_matches(|c| c == '"' || c == '\'' || c == '«' || c == '»').trim().to_string();
+    if query.is_empty() {
+        return None;
+    }
+    let encoded = percent_encode_query(&query);
+    if is_youtube {
+        Some((
+            "YouTube".into(),
+            query,
+            format!("https://www.youtube.com/results?search_query={encoded}"),
+        ))
+    } else {
+        Some((
+            "Google".into(),
+            query,
+            format!("https://www.google.com/search?q={encoded}"),
+        ))
+    }
+}
+
+/// Convert spoken Mongolian numbers & math operators into a clean arithmetic expression
+/// (e.g. "25+75", "120*5", "хорин тав дээр далан тавыг нэм" -> "25+75").
+pub fn extract_math_expression(input: &str) -> Option<String> {
+    let norm = normalize_mn(input)
+        .replace('×', " * ")
+        .replace('÷', " / ")
+        .replace('−', " - ");
+
+    // Replace Mongolian spoken operator phrases with symbolic operators.
+    let mut s = format!(" {} ", norm);
+    for (phrase, op) in [
+        (" нэмэх нь ", " + "),
+        (" дээр ", " + "),
+        (" нэмэх ", " + "),
+        (" нэмээд ", " + "),
+        (" хасах нь ", " - "),
+        (" хасах ", " - "),
+        (" үржих нь ", " * "),
+        (" үржүүлэх нь ", " * "),
+        (" үржих ", " * "),
+        (" үржүүлэх ", " * "),
+        (" хуваах нь ", " / "),
+        (" хуваах ", " / "),
+        (" plus ", " + "),
+        (" minus ", " - "),
+        (" times ", " * "),
+        (" divided by ", " / "),
+    ] {
+        s = s.replace(phrase, op);
+    }
+
+    // Tokenize, turning Mongolian number words into numeric tokens and preserving digits/operators.
+    let tokens: Vec<String> = s
+        .replace('+', " + ")
+        .replace('-', " - ")
+        .replace('*', " * ")
+        .replace('/', " / ")
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| matches!(c, ',' | ';' | '?' | '!' | '=')).to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut out_tokens: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if matches!(tok.as_str(), "+" | "-" | "*" | "/" | "(" | ")") {
+            out_tokens.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if tok.chars().all(|c| c.is_ascii_digit() || c == '.') && tok.chars().any(|c| c.is_ascii_digit()) {
+            out_tokens.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        // Try parsing consecutive Mongolian number words (e.g. "хорин тав" -> 25, "нэг зуун хорин" -> 120)
+        if let Some((val, consumed)) = parse_mn_number_words(&tokens[i..]) {
+            out_tokens.push(val.to_string());
+            i += consumed;
+            continue;
+        }
+        i += 1;
+    }
+
+    // Find a valid arithmetic sequence containing at least 2 numbers and 1 operator.
+    let mut num_count = 0usize;
+    let mut op_count = 0usize;
+    let mut expr = String::new();
+    for t in &out_tokens {
+        let is_op = matches!(t.as_str(), "+" | "-" | "*" | "/");
+        if is_op {
+            if expr.is_empty() || expr.ends_with(['+', '-', '*', '/']) {
+                continue;
+            }
+            op_count += 1;
+            expr.push_str(t);
+        } else if t == "(" || t == ")" {
+            expr.push_str(t);
+        } else {
+            num_count += 1;
+            expr.push_str(t);
+        }
+    }
+    while expr.ends_with(['+', '-', '*', '/']) {
+        expr.pop();
+        op_count = op_count.saturating_sub(1);
+    }
+    if num_count >= 2 && op_count >= 1 {
+        Some(expr)
+    } else {
+        None
+    }
+}
+
+fn parse_mn_number_words(tokens: &[String]) -> Option<(i64, usize)> {
+    let mut total: i64 = 0;
+    let mut current: i64 = 0;
+    let mut consumed = 0usize;
+
+    for raw in tokens {
+        let w = raw
+            .trim_end_matches("ыг")
+            .trim_end_matches("ийг")
+            .trim_end_matches("гийг")
+            .trim_end_matches("аас")
+            .trim_end_matches("ээс")
+            .trim_end_matches("оос")
+            .trim_end_matches("өөс")
+            .trim_end_matches("тай")
+            .trim_end_matches("тэй");
+        let matched = match w {
+            "тэг" => Some((0, false)),
+            "нэг" | "нэгэн" => Some((1, false)),
+            "хоёр" => Some((2, false)),
+            "гурав" | "гурван" => Some((3, false)),
+            "дөрөв" | "дөрвөн" => Some((4, false)),
+            "тав" | "таван" => Some((5, false)),
+            "зургаа" | "зургаан" => Some((6, false)),
+            "долоо" | "долоон" => Some((7, false)),
+            "найм" | "найман" => Some((8, false)),
+            "ес" | "есөн" => Some((9, false)),
+            "арав" | "арван" => Some((10, false)),
+            "хорь" | "хорин" => Some((20, false)),
+            "гуч" | "гучин" => Some((30, false)),
+            "дөч" | "дөчин" => Some((40, false)),
+            "тавь" | "тавин" => Some((50, false)),
+            "жар" | "жаран" => Some((60, false)),
+            "дал" | "далан" => Some((70, false)),
+            "ная" | "наян" => Some((80, false)),
+            "ер" | "ерэн" => Some((90, false)),
+            "зуу" | "зуун" => Some((100, true)),
+            "мянга" | "мянган" => Some((1000, true)),
+            _ => None,
+        };
+        match matched {
+            Some((mult, true)) => {
+                if mult == 100 {
+                    current = if current == 0 { 100 } else { current * 100 };
+                } else {
+                    total += (if current == 0 { 1 } else { current }) * mult;
+                    current = 0;
+                }
+                consumed += 1;
+            }
+            Some((v, false)) => {
+                current += v;
+                consumed += 1;
+            }
+            None => break,
+        }
+    }
+
+    if consumed > 0 {
+        Some((total + current, consumed))
+    } else {
+        None
+    }
+}
+
+/// Safe pure-Rust arithmetic evaluator supporting +, -, *, /, decimals, and parentheses.
+pub fn eval_math_expression(expr: &str) -> Option<f64> {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn parse_expr(&mut self) -> Option<f64> {
+            let mut val = self.parse_term()?;
+            loop {
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    break;
+                }
+                match self.bytes[self.pos] {
+                    b'+' => {
+                        self.pos += 1;
+                        val += self.parse_term()?;
+                    }
+                    b'-' => {
+                        self.pos += 1;
+                        val -= self.parse_term()?;
+                    }
+                    _ => break,
+                }
+            }
+            Some(val)
+        }
+        fn parse_term(&mut self) -> Option<f64> {
+            let mut val = self.parse_factor()?;
+            loop {
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    break;
+                }
+                match self.bytes[self.pos] {
+                    b'*' => {
+                        self.pos += 1;
+                        val *= self.parse_factor()?;
+                    }
+                    b'/' => {
+                        self.pos += 1;
+                        let rhs = self.parse_factor()?;
+                        if rhs.abs() < 1e-12 {
+                            return None;
+                        }
+                        val /= rhs;
+                    }
+                    _ => break,
+                }
+            }
+            Some(val)
+        }
+        fn parse_factor(&mut self) -> Option<f64> {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                return None;
+            }
+            if self.bytes[self.pos] == b'-' {
+                self.pos += 1;
+                return Some(-self.parse_factor()?);
+            }
+            if self.bytes[self.pos] == b'(' {
+                self.pos += 1;
+                let v = self.parse_expr()?;
+                self.skip_ws();
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
+                    self.pos += 1;
+                }
+                return Some(v);
+            }
+            let start = self.pos;
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.')
+            {
+                self.pos += 1;
+            }
+            if self.pos == start {
+                return None;
+            }
+            std::str::from_utf8(&self.bytes[start..self.pos]).ok()?.parse::<f64>().ok()
+        }
+    }
+    let mut p = Parser {
+        bytes: expr.as_bytes(),
+        pos: 0,
+    };
+    let v = p.parse_expr()?;
+    p.skip_ws();
+    if p.pos == p.bytes.len() && v.is_finite() {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// Format a numeric calculation result cleanly ("100" instead of "100.0", "2.5" for decimals).
+pub fn format_math_result(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{:.6}", v);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
 }
 
 #[cfg(test)]
@@ -569,6 +1012,75 @@ mod tests {
         assert_eq!(
             parse_command("дууг хаа", &[]),
             Intent::Volume { action: VolumeCommand::MuteToggle }
+        );
+    }
+
+    #[test]
+    fn parses_calculator_multi_step_and_spoken_mongolian_math() {
+        assert_eq!(
+            parse_command("Тооны машин нээгээд 25+75 бод", &[]),
+            Intent::Calculate {
+                expression: "25+75".into(),
+                open_app: true,
+                computed_result: Some("100".into()),
+            }
+        );
+        assert_eq!(
+            parse_command("Тооны машин нээгээд 120 үржих 5 бод", &[]),
+            Intent::Calculate {
+                expression: "120*5".into(),
+                open_app: true,
+                computed_result: Some("600".into()),
+            }
+        );
+        assert_eq!(
+            parse_command("Тооны машин нээгээд хорин тав дээр далан тавыг нэм", &[]),
+            Intent::Calculate {
+                expression: "25+75".into(),
+                open_app: true,
+                computed_result: Some("100".into()),
+            }
+        );
+        assert_eq!(
+            parse_command("Тэмдэглэл нээгээд Сайн байна уу бич", &[]),
+            Intent::OpenAndType {
+                app: AppTarget::Notepad,
+                text: "сайн байна уу".into(),
+                save: false,
+            }
+        );
+        assert_eq!(
+            parse_command("Тэмдэглэл нээгээд Сайн байна уу гэж бичээд хадгал", &[]),
+            Intent::OpenAndType {
+                app: AppTarget::Notepad,
+                text: "сайн байна уу".into(),
+                save: true,
+            }
+        );
+        match parse_command("Google дээр Улаанбаатар цаг агаар хай", &[]) {
+            Intent::WebSearch { engine, query, url } => {
+                assert_eq!(engine, "Google");
+                assert_eq!(query, "улаанбаатар цаг агаар");
+                assert!(url.starts_with("https://www.google.com/search?q="));
+            }
+            other => panic!("expected WebSearch, got {:?}", other),
+        }
+        match parse_command("YouTube дээр монгол дуу хай", &[]) {
+            Intent::WebSearch { engine, query, url } => {
+                assert_eq!(engine, "YouTube");
+                assert_eq!(query, "монгол дуу");
+                assert!(url.starts_with("https://www.youtube.com/results?search_query="));
+            }
+            other => panic!("expected YouTube WebSearch, got {:?}", other),
+        }
+        // Fuzzy Whisper Mongolian variants
+        assert_eq!(
+            parse_command("Брэн тооны машиннэ ээ.", &[]),
+            Intent::OpenApp { app: AppTarget::Calculator }
+        );
+        assert_eq!(
+            parse_command("Дуу ч ангал", &[]),
+            Intent::Volume { action: VolumeCommand::Up { steps: 5 } }
         );
     }
 }

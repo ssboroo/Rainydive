@@ -174,6 +174,9 @@ pub fn classify_risk(intent: &Intent) -> RiskLevel {
         | Intent::ListFiles { .. }
         | Intent::OpenFolder { .. }
         | Intent::OpenApp { .. }
+        | Intent::Calculate { .. }
+        | Intent::OpenAndType { .. }
+        | Intent::WebSearch { .. }
         | Intent::Window { .. }
         | Intent::Volume { .. }
         | Intent::Dictate { .. }
@@ -559,6 +562,23 @@ pub fn describe_intent_mn(intent: &Intent) -> String {
         Intent::ListFiles { category, .. } => format!("{} жагсаах", category.label_mn()),
         Intent::OpenFolder { folder } => format!("Хавтас нээх ({})", folder),
         Intent::OpenApp { app } => format!("{} нээх", app.display_mn()),
+        Intent::Calculate { expression, computed_result, .. } => {
+            if let Some(ans) = computed_result {
+                format!("Тооны машинд {} = {} бодох", expression, ans)
+            } else {
+                format!("Тооны машинд {} бодох", expression)
+            }
+        }
+        Intent::OpenAndType { app, text, save } => {
+            if *save {
+                format!("{} нээгээд «{}» бичиж хадгалах", app.display_mn(), text)
+            } else {
+                format!("{} нээгээд «{}» бичих", app.display_mn(), text)
+            }
+        }
+        Intent::WebSearch { engine, query, .. } => {
+            format!("{} дээр «{}» хайх", engine, query)
+        }
         Intent::Window { command } => format!("Цонх удирдах ({:?})", command),
         Intent::Volume { action } => format!("Системийн дуу тохируулах ({:?})", action),
         Intent::Dictate { text } => format!("Монгол диктовка: «{}»", text),

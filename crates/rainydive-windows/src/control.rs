@@ -83,6 +83,7 @@ pub fn dictate_unicode(
         #[cfg(windows)]
         {
             send_unicode_unit(unit)?;
+            std::thread::sleep(std::time::Duration::from_millis(8));
         }
         #[cfg(not(windows))]
         {
@@ -172,6 +173,69 @@ fn send_unicode_unit(unit: u16) -> Result<(), ControlError> {
         if sent != 2 {
             return Err(ControlError::InputFailed("SendInput unicode incomplete".into()));
         }
+    }
+    Ok(())
+}
+
+
+/// Open a URL directly in the user's default browser (e.g. Google/YouTube search results).
+pub fn open_url(url: &str, dry_run: bool, token: &CancelToken) -> Result<ControlOutcome, ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(ControlOutcome {
+            action: "open_url".into(),
+            dry_run: true,
+            detail_mn: format!("[Dry-Run] «{}» хаяг нээх байсан", url),
+        });
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| ControlError::LaunchFailed(e.to_string()))?;
+    }
+    Ok(ControlOutcome {
+        action: "open_url".into(),
+        dry_run: false,
+        detail_mn: format!("Хөтөч дээр нээлээ: {}", url),
+    })
+}
+
+/// Send a Ctrl+<VK> shortcut (e.g. Ctrl+S = 0x53 to save).
+pub fn send_ctrl_shortcut(vk: u16, dry_run: bool, token: &CancelToken) -> Result<(), ControlError> {
+    if token.is_cancelled() {
+        return Err(ControlError::Cancelled);
+    }
+    if dry_run {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP,
+        };
+        let mk = |key: u16, up: bool| -> INPUT {
+            let mut inp: INPUT = zeroed();
+            inp.r#type = INPUT_KEYBOARD;
+            inp.Anonymous.ki.wVk = key;
+            if up {
+                inp.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+            }
+            inp
+        };
+        let inputs = [mk(0x11, false), mk(vk, false), mk(vk, true), mk(0x11, true)];
+        let sent = SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        if sent != 4 {
+            return Err(ControlError::InputFailed("SendInput Ctrl shortcut incomplete".into()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = vk;
     }
     Ok(())
 }
@@ -345,6 +409,10 @@ mod volume_tests {
 /// Poll the Win32 foreground window title until one of `title_hints` (case-insensitive)
 /// appears or `timeout_ms` elapses. Honors `CancelToken` on every 50ms tick.
 /// Once matched, waits a short settle pause (~300ms) so UWP/Win32 input controls initialize.
+/// Poll for a window matching `title_hints` (case-insensitive) across ALL top-level windows
+/// (including UWP `ApplicationFrameWindow` for Windows 10/11 Calculator), explicitly bring it
+/// to the foreground via `AllowSetForegroundWindow` + `AttachThreadInput` + `SetForegroundWindow`,
+/// and wait a 350ms settle pause so UWP input controls are ready to accept keystrokes.
 pub fn wait_for_window_focus(title_hints: &[&str], timeout_ms: u64, token: &CancelToken) -> bool {
     if token.is_cancelled() {
         return false;
@@ -353,32 +421,92 @@ pub fn wait_for_window_focus(title_hints: &[&str], timeout_ms: u64, token: &Canc
     {
         use std::thread;
         use std::time::{Duration, Instant};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetClassNameW,
+            GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+            SetForegroundWindow, ShowWindow, ASFW_ANY, SW_RESTORE,
+        };
+
+        struct SearchCtx {
+            hints: Vec<String>,
+            found: HWND,
+        }
+
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let ctx = &mut *(lparam as *mut SearchCtx);
+            let mut title_buf = [0u16; 256];
+            let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            if tlen <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&title_buf[..tlen as usize]).to_lowercase();
+            let mut cls_buf = [0u16; 128];
+            let clen = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            let cls = if clen > 0 {
+                String::from_utf16_lossy(&cls_buf[..clen as usize]).to_lowercase()
+            } else {
+                String::new()
+            };
+            let title_match = ctx.hints.iter().any(|h| !h.is_empty() && title.contains(h));
+            let is_uwp_calc = cls == "applicationframewindow"
+                && (title.contains("calc") || title.contains("тооны машин"));
+            if title_match || is_uwp_calc {
+                ctx.found = hwnd;
+                return 0;
+            }
+            1
+        }
 
         let hints: Vec<String> = title_hints.iter().map(|h| h.to_lowercase()).collect();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        let mut buf = [0u16; 256];
 
         while Instant::now() < deadline {
             if token.is_cancelled() {
                 return false;
             }
-            let matched = unsafe {
-                let hwnd = GetForegroundWindow();
-                if hwnd.is_null() {
-                    false
-                } else {
-                    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                    if len <= 0 {
-                        false
-                    } else {
-                        let title = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                        hints.iter().any(|h| !h.is_empty() && title.contains(h))
+            let mut ctx = SearchCtx {
+                hints: hints.clone(),
+                found: std::ptr::null_mut(),
+            };
+            unsafe {
+                EnumWindows(Some(enum_proc), &mut ctx as *mut SearchCtx as LPARAM);
+            }
+            if !ctx.found.is_null() {
+                unsafe {
+                    let fg = GetForegroundWindow();
+                    if fg != ctx.found {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                        let cur_tid = GetCurrentThreadId();
+                        let fg_tid = if !fg.is_null() {
+                            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                        } else {
+                            0
+                        };
+                        let target_tid = GetWindowThreadProcessId(ctx.found, std::ptr::null_mut());
+                        if fg_tid != 0 && fg_tid != cur_tid {
+                            AttachThreadInput(cur_tid, fg_tid, 1);
+                        }
+                        if target_tid != 0 && target_tid != cur_tid {
+                            AttachThreadInput(cur_tid, target_tid, 1);
+                        }
+                        ShowWindow(ctx.found, SW_RESTORE);
+                        BringWindowToTop(ctx.found);
+                        SetForegroundWindow(ctx.found);
+                        if target_tid != 0 && target_tid != cur_tid {
+                            AttachThreadInput(cur_tid, target_tid, 0);
+                        }
+                        if fg_tid != 0 && fg_tid != cur_tid {
+                            AttachThreadInput(cur_tid, fg_tid, 0);
+                        }
                     }
                 }
-            };
-            if matched {
-                for _ in 0..6 {
+                // 350ms settle pause so UWP XAML input tree is ready
+                for _ in 0..7 {
                     if token.is_cancelled() {
                         return false;
                     }
@@ -386,7 +514,7 @@ pub fn wait_for_window_focus(title_hints: &[&str], timeout_ms: u64, token: &Canc
                 }
                 return true;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(60));
         }
         false
     }
@@ -403,7 +531,7 @@ pub fn wait_for_window_focus(title_hints: &[&str], timeout_ms: u64, token: &Canc
 /// VK_DECIMAL, VK_RETURN) must be sent via SendInput.
 pub fn map_calc_char_to_vk(ch: char) -> Option<u16> {
     match ch {
-        '0'..='9' => Some(0x30 + (ch as u16 - '0' as u16)),
+        '0'..='9' => Some(0x60 + (ch as u16 - '0' as u16)), // VK_NUMPAD0..VK_NUMPAD9 for UWP Calculator
         '+' => Some(0x6B),
         '-' | '−' => Some(0x6D),
         '*' | 'x' | 'X' | '×' => Some(0x6A),
@@ -446,15 +574,15 @@ pub fn send_calculator_expression(
         use std::thread;
         use std::time::Duration;
 
-        send_virtual_key(0x1B)?;
-        thread::sleep(Duration::from_millis(35));
+        send_virtual_key(0x1B)?; // VK_ESCAPE to clear previous value
+        thread::sleep(Duration::from_millis(80));
 
         for vk in &vks {
             if token.is_cancelled() {
                 return Err(ControlError::Cancelled);
             }
             send_virtual_key(*vk)?;
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(70));
         }
     }
 
@@ -501,7 +629,7 @@ mod calculator_vk_tests {
     #[test]
     fn maps_calculator_expression_to_win32_virtual_keys() {
         let vks: Vec<u16> = "25+75=".chars().filter_map(map_calc_char_to_vk).collect();
-        assert_eq!(vks, vec![0x32, 0x35, 0x6B, 0x37, 0x35, 0x0D]);
+        assert_eq!(vks, vec![0x62, 0x65, 0x6B, 0x67, 0x65, 0x0D]);
         assert_eq!(map_calc_char_to_vk('×'), Some(0x6A));
         assert_eq!(map_calc_char_to_vk('÷'), Some(0x6F));
         assert_eq!(map_calc_char_to_vk('−'), Some(0x6D));

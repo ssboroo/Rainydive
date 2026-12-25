@@ -7,10 +7,10 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.88"
-license = "MIT"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -24,6 +24,8 @@ cpal = "0.15"
 calamine = "0.36"
 rust_xlsxwriter = "0.90"
 ureq = { version = "3.6", features = ["json"] }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

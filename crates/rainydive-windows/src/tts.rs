@@ -12,24 +12,45 @@ use std::thread;
 use rainydive_core::CancelToken;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TtsConfig {
     pub enabled: bool,
     pub rate: i8,
     pub volume: u8,
+    #[serde(default = "default_voice_id")]
+    pub voice: String,
+}
+
+fn default_voice_id() -> String {
+    "female1_fast".to_string()
 }
 
 impl Default for TtsConfig {
     fn default() -> Self {
-        Self { enabled: true, rate: 0, volume: 90 }
+        Self {
+            enabled: true,
+            rate: 0,
+            volume: 90,
+            voice: default_voice_id(),
+        }
     }
 }
 
 impl TtsConfig {
     pub fn clamped(self) -> Self {
-        Self { enabled: self.enabled, rate: self.rate.clamp(-10, 10), volume: self.volume.min(100) }
+        let voice = if self.voice.trim().is_empty() {
+            default_voice_id()
+        } else {
+            self.voice
+        };
+        Self {
+            enabled: self.enabled,
+            rate: self.rate.clamp(-10, 10),
+            volume: self.volume.min(100),
+            voice,
+        }
     }
-    pub fn is_muted(self) -> bool {
+    pub fn is_muted(&self) -> bool {
         !self.enabled || self.volume == 0
     }
 }
@@ -285,7 +306,7 @@ impl TtsSpeaker {
         });
         Self { config, tx: Mutex::new(Some(tx)), last_spoken, spoken_count }
     }
-    pub fn config(&self) -> TtsConfig { self.config.lock().map(|c| *c).unwrap_or_default() }
+    pub fn config(&self) -> TtsConfig { self.config.lock().map(|c| c.clone()).unwrap_or_default() }
     pub fn set_config(&self, config: TtsConfig) { if let Ok(mut g) = self.config.lock() { *g = config.clamped(); } }
     pub fn speak(&self, text: &str, cancel: &CancelToken) -> bool {
         let cfg = self.config();
@@ -312,7 +333,51 @@ impl TtsSpeaker {
 }
 
 #[cfg(windows)]
+fn try_speak_sonur_offline(job: &SpeakJob) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let user_dir = crate::sonur_tts::default_tts_dir();
+    let Some((tts_path, voc_path)) = crate::sonur_tts::resolve_voice_files(&job.config.voice, &user_dir) else {
+        return false;
+    };
+    let speed = (1.0f32 + (job.config.rate as f32) * 0.04).clamp(0.7, 1.4);
+    let Ok(wav_bytes) = crate::sonur_tts::synthesize_sonur_wav(&job.text, &tts_path, &voc_path, speed) else {
+        return false;
+    };
+    if wav_bytes.len() < 128 || job.cancel.is_cancelled() {
+        return false;
+    }
+    let tmp = std::env::temp_dir().join(format!(
+        "rainydive-sonur-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if std::fs::write(&tmp, &wav_bytes).is_err() {
+        return false;
+    }
+    let ps = r#"$p = $env:RAINYDIVE_WAV; $player = New-Object System.Media.SoundPlayer $p; $player.PlaySync()"#;
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+        .env("RAINYDIVE_WAV", &tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = std::fs::remove_file(&tmp);
+    status.map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(windows)]
 fn speak_blocking(job: &SpeakJob) -> bool {
+    if try_speak_sonur_offline(job) {
+        return true;
+    }
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -478,17 +543,17 @@ mod tests {
     }
     #[test]
     fn clamps_tts_config() {
-        let cfg = TtsConfig { enabled: true, rate: 42, volume: 250 }.clamped();
+        let cfg = TtsConfig { enabled: true, rate: 42, volume: 250, ..Default::default() }.clamped();
         assert_eq!(cfg.rate, 10); assert_eq!(cfg.volume, 100);
-        let cfg = TtsConfig { enabled: true, rate: -99, volume: 0 }.clamped();
+        let cfg = TtsConfig { enabled: true, rate: -99, volume: 0, ..Default::default() }.clamped();
         assert_eq!(cfg.rate, -10); assert!(cfg.is_muted());
     }
     #[test]
     fn muted_speaker_records_nothing() {
         let stop = EmergencyStop::new();
-        let speaker = TtsSpeaker::new(TtsConfig { enabled: false, rate: 0, volume: 90 });
+        let speaker = TtsSpeaker::new(TtsConfig { enabled: false, rate: 0, volume: 90, ..Default::default() });
         assert!(!speaker.speak("Сайн байна уу", &stop.token()));
-        speaker.set_config(TtsConfig { enabled: true, rate: 0, volume: 0 });
+        speaker.set_config(TtsConfig { enabled: true, rate: 0, volume: 0, ..Default::default() });
         assert!(!speaker.speak("Сайн байна уу", &stop.token()));
         assert!(!speaker.speak_preview("Сайн байна уу", &stop.token()));
         thread::sleep(Duration::from_millis(40));
