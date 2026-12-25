@@ -53,6 +53,8 @@ impl Model for Driver{
         if self.link.stop.asked(){return Err(ModelError::Stopped)}
         if line.lines().count()!=1||line.len()>2500{return Err(bad("Нэг алхам шаардлагатай."))}
         let cmd=line.parse::<Command>().map_err(bad)?;
+        let recent:Vec<_>=a.past.iter().rev().take(17).rev().map(|t|t.reply.clone()).collect();
+        if desktop::repeating(&recent,&line){return Err(bad("Давталт илэрсэн тул зогслоо."))}
         if matches!(cmd,Command::Done{..}){return Ok(line)}
         if let Command::Ask{question}=cmd{return Ok(format!("done {}",serde_json::to_string(&question).map_err(bad)?))}
         let mut guard=SystemControls::default();
@@ -88,12 +90,13 @@ pub fn run(goal:String,cfg:Settings,link:Link,direct:bool,tx:Sender<String>)->ra
     let mut session=Session::new(Active,executor);
     session.set_mode(Mode::Drive);
     let consent=Consent::default();
-    let mut agent=Agent::new(Driver{cfg,link:link.clone(),direct}).with_stop(link.stop.clone()).with_consent(consent.clone()).with_max_turns(12);
+    let turns=cfg.turns();
+    let mut agent=Agent::new(Driver{cfg,link:link.clone(),direct}).with_stop(link.stop.clone()).with_consent(consent.clone()).with_max_turns(turns);
     let mut steps=0;
     if link.stop.asked(){return Ok(("Цуцаллаа.".into(),None))}
     let ending=agent.run(&mut session,&goal,|event|{
         let msg=match event{
-            Event::Asking{turn}=>format!("{turn}/12 · Цонхыг шинжилж байна"),
+            Event::Asking{turn}=>format!("Алхам {turn} · Цонхыг шинжилж байна"),
             Event::Waiting=>"Хулганыг танд шилжүүллээ.".into(),
             Event::Approval{question,danger}=>{
                 if link.ask(danger.question.clone()){consent.give(question)}else{link.stop.ask()}
@@ -119,4 +122,15 @@ fn real_agent_reobserves_after_input(){
     assert!(matches!(end,Ending::Done{..}));
     assert_eq!(screen.captures(),2);
     assert_eq!(input.sent().len(),1);
+}
+
+#[test]
+fn long_tasks_continue_until_done(){
+    use opendive_core::fakes::{FakeInput,FakeModel,FakeScreen};
+    let mut session=Session::new(FakeScreen::new(Size::new(60,40)),Executor::new(FakeInput::new()));
+    session.set_mode(Mode::Drive);
+    let model=FakeModel::replying(["key tab","key down","key tab","key left","key right","key tab","key home","key down","key up","key tab","key end","key left","key down","key tab"]);
+    model.then(Ok("done \"Боллоо\"".into()));
+    let end=Agent::new(model).with_pause(|_|{}).with_max_turns(Settings::default().turns()).run(&mut session,"Туршилт",|_|{}).unwrap();
+    assert!(matches!(end,Ending::Done{..}));
 }

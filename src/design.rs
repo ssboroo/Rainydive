@@ -72,7 +72,7 @@ impl Dive {
         ui.heading("Удирдлага");
         ui.checkbox(&mut self.direct,"Энгийн үйлдэл болон «Бич…» командыг шууд гүйцэтгэх");
         ui.checkbox(&mut self.design.draft_agent,"OpenDive · Цонхны товч, цэсийг уншиж олон алхмаар ажиллах");
-        ui.small("Идэвхжүүлбэл танигдаагүй даалгаварт цонхны гарчиг, програм болон харагдах удирдлагын нэрсийг OpenAI руу илгээнэ. 12 хүртэл алхам тус бүр төлбөртэй байж болно. Нууц мэдээлэлтэй цонхоо хаана уу.");
+        ui.small("Идэвхжүүлбэл танигдаагүй даалгаварт цонхны гарчиг, програм болон харагдах удирдлагын нэрсийг OpenAI руу илгээнэ. Алхам бүр API төлбөртэй байж болно. Нууц мэдээлэлтэй цонхоо хаана уу.");
         if self.design.draft_agent{
             ui.checkbox(&mut self.design.draft_visual,"Харааны горим · Идэвхтэй цонхны зураг ашиглах");
             ui.small("Сонговол алхам бүрд идэвхтэй цонхны зургийг OpenAI руу илгээнэ. Цонх солигдоход дараагийн цонх ч орно. Эмзэг мэдээлэлтэй цонхыг урьдчилж хаана уу.");
@@ -91,6 +91,13 @@ impl Dive {
                     Err(e)=>self.design.status=e,
                 }
             }
+        }
+        if self.design.draft_agent{
+            ui.horizontal(|ui|{
+                ui.label("Алхам · 0 бол тогтмол хязгааргүй");
+                ui.add(DragValue::new(&mut draft.limit).range(0..=10000));
+            });
+            ui.small("Давталтад орвол зогсоно. Зогсоохдоо улаан товч эсвэл «Цуцал» ашиглана уу.");
         }
         ui.strong("Яриа таних");
         ui.horizontal_wrapped(|ui|{for(i,name) in cloud::AUDIO.iter().enumerate(){ui.selectable_value(&mut draft.audio,i,*name);}});
