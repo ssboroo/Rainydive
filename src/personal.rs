@@ -14,7 +14,7 @@ pub fn model()->String {
     if let Some(s)=std::env::var("RAINY_MODEL").ok().or_else(||fs::read_to_string(file("model.txt")).ok()){
         if MODELS.iter().any(|(k,_)|*k==s) && available(&s) {return s;}
     }
-    "native".into()
+    if available("mn-whisper-base") {"mn-whisper-base".into()}else{"native".into()}
 }
 pub fn available(id:&str)->bool{
     let Ok(exe)=std::env::current_exe() else{return false};

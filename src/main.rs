@@ -2,6 +2,7 @@
 mod recognizer;
 mod personal;
 mod brand;
+mod cloud;
 mod voice;
 mod window;
 mod control;
@@ -15,7 +16,7 @@ use eframe::egui::{self, *};
 use rainydive::{directory, documents, launch, merge, intent::{self, Task}};
 use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
 
-const BLUE: Color32 = Color32::from_rgb(23, 70, 255);
+const BLUE: Color32 = Color32::from_rgb(23, 100, 255);
 const INK: Color32 = Color32::from_rgb(22, 33, 63);
 const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
@@ -87,6 +88,7 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 #[derive(Default)]
 struct Dive {
     design: design::Design,
+    online:cloud::Settings,
     input_only: bool, selected_device: String, devices: Vec<String>, last_audio: Option<Instant>, last_sound:Option<Instant>, peak:f32,
     enrolling:bool, mic_test: bool, level: f32, device: String, transcript: String,
     grid: Option<grid::Grid>, grid_until: Option<Instant>,
@@ -166,7 +168,7 @@ impl Dive {
             self.mic_status = "Микрофон унтарсан".into();
         } else {
             self.mic_status = "Ачаалж байна…".into();
-            self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only,self.enrolling));
+            self.mic = Some(Mic::start(ctx.clone(),self.selected_device.clone(),self.input_only,self.enrolling,self.online.clone()));
         }
     }
 
@@ -188,6 +190,7 @@ impl Dive {
             return;
         }
         if mode == Some(Mode::Pause) {
+            if self.online.audio!=0 {self.toggle_mic(ctx);return;}
             self.paused = true;
             self.reset_prompt();
             self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
@@ -220,7 +223,11 @@ impl Dive {
         }
         match words.trim().trim_end_matches(['.', '!']).to_lowercase().as_str() {
             "хөвүүлэх" | "жижиг горим" => { self.compact(ctx,true); return; }
-            "дэлгэх" | "үндсэн цонх" => { self.compact(ctx,false); return; }
+            "дэлгэх" | "үндсэн цонх" | "нүүр" => { self.compact(ctx,false);self.design.page=0;return; }
+            "тохиргоо нээ" | "тохиргоо" => {self.compact(ctx,false);self.design.page=1;return;}
+            "миний хэллэг" => {self.compact(ctx,false);self.design.page=7;return;}
+            "миний хоолой" => {self.compact(ctx,false);self.design.page=6;return;}
+            "үүлэн тохиргоо" => {self.compact(ctx,false);self.design.page=9;return;}
             "бараан горим" => { ctx.set_theme(ThemePreference::Dark); return; }
             "цайвар горим" => { ctx.set_theme(ThemePreference::Light); return; }
             _ => {}
@@ -262,8 +269,15 @@ impl Dive {
         self.input.clone_from(&input);
         if dictation::payload(&input).is_none() { if !learned {self.previous.clone_from(&input);}else{self.previous.clear();} } else { self.previous.clear(); }
         let dir = self.folder.clone().unwrap_or_else(directory);
-        let immediate = personal::model()!="moon" && !learned && self.direct && handsfree::direct(&input);
+        let online=self.online.clone();
+        let immediate = online.audio==0 && personal::model()!="moon" && !learned && self.direct && handsfree::direct(&input);
         self.run(ctx, move || {
+            if online.brain!=0 && dictation::payload(&input).is_none() && control::parse(&input).is_none()
+                && window::parse(&input).is_none() && intent::parse(&input,false)==Task::Ask {
+                if let Some(command)=online.understand(&input)? {
+                    return prepare(command.to_string(),dir);
+                }
+            }
             let (message, plan) = prepare(input, dir)?;
             match plan {
                 Some(p) if immediate => execute(p),
@@ -440,7 +454,7 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if voice::check_model().is_ok() { 0 } else { 1 });
     }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([470.,370.]),
+        viewport: ViewportBuilder::default().with_icon(design::icon()).with_inner_size(design::base()).with_min_inner_size([500.,480.]),
         ..Default::default()
     };
     eframe::run_native("Rainydive", options, Box::new(|cc| {

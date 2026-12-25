@@ -1,12 +1,12 @@
 ﻿[Setup]
 AppId=Rainydive.RainyStudio
 AppName=Rainydive
-AppVersion=0.16 Beta 1
+AppVersion=0.17 Beta 1
 AppPublisher=RAINY STUDIO
 AppSupportURL=mailto:business@rainy.studio
 AppComments=RAINY STUDIO | business@rainy.studio | 90220101
 VersionInfoCompany=RAINY STUDIO
-VersionInfoVersion=0.16.0.1
+VersionInfoVersion=0.17.0.1
 VersionInfoDescription=Rainydive • RAINY STUDIO
 DefaultDirName={localappdata}\Programs\Rainydive
 PrivilegesRequired=lowest

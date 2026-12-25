@@ -36,7 +36,7 @@ impl Drop for Mic {
 }
 
 impl Mic {
-    pub fn start(ctx: Context, selected: String, input_only: bool, enrolling:bool) -> Self {
+    pub fn start(ctx: Context, selected: String, input_only: bool, enrolling:bool,online:crate::cloud::Settings) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let meter=Arc::new(Meter::default());
@@ -44,7 +44,7 @@ impl Mic {
         let (send, events) = mpsc::channel();
         std::thread::spawn(move || {
             let emit = |event| { let _ = send.send(event); ctx.request_repaint(); };
-            if let Err(e) = listen(flag, &emit, selected, output, input_only,enrolling) { emit(Event::Error(e.to_string())); }
+            if let Err(e) = listen(flag, &emit, selected, output, input_only,enrolling,online) { emit(Event::Error(e.to_string())); }
         });
         Self { events, stop, meter }
     }
@@ -165,7 +165,7 @@ impl Gate {
     }
 }
 
-fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:Arc<Meter>, input_only:bool,enrolling:bool) -> rainydive::Result<()> {
+fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:Arc<Meter>, input_only:bool,enrolling:bool,online:crate::cloud::Settings) -> rainydive::Result<()> {
     let host=cpal::default_host();
     let device = if selected.is_empty() { host.default_input_device() }
         else { host.input_devices()?.find(|d| d.name().ok().as_ref()==Some(&selected)) }
@@ -202,12 +202,12 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
     }
     let path = std::env::var_os("RAINY_WHISPER_MODEL").map(std::path::PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name("rainy-mn.bin"));
-    if !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
+    if online.audio==0 && !enrolling && crate::personal::model()=="native" && !path.is_file() { return Err("Загвар олдсонгүй. Install-Voice.ps1 ажиллуулна уу.".into()); }
     emit(Event::Status("Монгол ярианы загвар ачаалж байна…"));
     let mut profile=crate::personal::profile()?;
     let mut speaker=if enrolling||profile.is_some(){Some(Recognizer::open("speaker.onnx")?)}else{None};
     let mut vectors:Vec<Vec<f32>>=Vec::new();
-    let mut engine=Recognizer::start()?;
+    let mut engine=if online.audio==0 && !enrolling{Some(Recognizer::start()?)}else{None};
     if stop.load(Ordering::Acquire) { return Ok(()); }
     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
     emit(Event::Status(if enrolling{"1/3 · Өгүүлбэр хэлнэ үү"}else{"Сонсож байна"}));
@@ -292,18 +292,27 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                     }
                     emit(Event::Status("Яриа таньж байна…"));
                     let begin=std::time::Instant::now();
-                    let text=match engine.decode(&audio) {
+                    if stop.load(Ordering::Acquire){return Ok(());}
+                    let text=if online.audio!=0 {
+                        match online.transcribe(&audio){
+                            Ok(t)=>t,
+                            Err(e)=>{
+                                emit(Event::Error(format!("AI · {e}")));
+                                return Ok(());
+                            }
+                        }
+                    }else{match engine.as_mut().unwrap().decode(&audio) {
                         Ok(text)=>text,
                         Err(_) => {
                             crate::diagnostic("speech worker stopped");
                             emit(Event::Status("Ярианы хөдөлгүүрийг дахин асааж байна…"));
                             drop(engine);
-                            engine=Recognizer::start()?;
+                            engine=Some(Recognizer::start()?);
                             for _ in 0..24 {if rx.try_recv().is_err(){break;}}
                             emit(Event::Status("Дахин хэлнэ үү"));
                             break 'chunk;
                         }
-                    };
+                    }};
                     if stop.load(Ordering::Acquire){return Ok(());}
                     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
                     if begin.elapsed()>Duration::from_secs(30) {
