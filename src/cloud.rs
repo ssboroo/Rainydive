@@ -7,7 +7,7 @@ pub struct Settings {
     pub stt:String,pub audio:usize,pub brain:usize,pub keys:[String;4],pub project:String,pub models:[String;3]
 }
 impl Default for Settings{
-    fn default()->Self{Self{stt:"gpt-4o-mini-transcribe".into(),audio:0,brain:0,keys:Default::default(),project:String::new(),
+    fn default()->Self{Self{stt:"gpt-transcribe".into(),audio:0,brain:0,keys:Default::default(),project:String::new(),
         models:["gemini-3.5-flash".into(),"gpt-4.1-mini".into(),"claude-haiku-4-5".into()]}}
 }
 pub const AUDIO:[&str;4]=["Унтраалттай","Gemini","Chirp 3","OpenAI"];
@@ -35,11 +35,11 @@ impl Settings{
         (self.audio==3&&i==1)||(self.audio==1&&i==0)||(self.audio==2&&i==3)||self.brain==i+1
     }
     pub fn validate(&self)->Result<()>{
-        if self.audio==3 && !model_id(&self.stt){return Err("Ярианы загварын ID буруу".into())}
+        if self.audio==3 && !speech_model(&self.stt){return Err("Ярианд gpt-transcribe эсвэл жагсаалтын яриа таних загварыг сонгоно уу".into())}
         for i in 0..4{
             if self.needs(i){
                 if self.keys[i].trim().is_empty(){return Err("Түлхүүрээ оруулна уу".into())}
-                if i==1 {if self.brain==2 && !model_id(&self.models[1]){return Err("OpenAI загварын ID буруу".into())} continue;}
+                if i==1 {if self.brain==2 && (!model_id(&self.models[1]) || speech_model(&self.models[1])){return Err("OpenAI загварын ID буруу".into())} continue;}
                 if !valid(if i==3{&self.project}else{&self.models[i]}){return Err("Загвар эсвэл төслийн ID буруу".into())}
             }
         }
@@ -47,7 +47,7 @@ impl Settings{
     }
     fn post(&self,i:usize,body:Value)->Result<Value>{
         self.validate()?;
-        let agent=ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(18))).max_redirects(0).build());
+        let agent=ureq::Agent::new_with_config(ureq::Agent::config_builder().http_status_as_error(i!=1).timeout_global(Some(Duration::from_secs(18))).max_redirects(0).build());
         let url=match i{
             0=>format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",self.models[0]),
             1=>"https://api.openai.com/v1/responses".into(),
@@ -65,6 +65,7 @@ impl Settings{
             ureq::Error::StatusCode(code)=>format!("HTTP {code} · Түлхүүр, загвар, эрхээ шалгана уу"),
             _=>"Сүлжээний холболт амжилтгүй".to_string()
         })?;
+        if i==1{return read_openai(&mut res,"Команд",key)}
         Ok(res.body_mut().read_json()?)
     }
     fn gemini(&self,parts:Value)->Result<String>{
@@ -79,7 +80,7 @@ impl Settings{
                 .header("Authorization",format!("Bearer {}",self.keys[1].trim()))
                 .header("Content-Type",format!("multipart/form-data; boundary={boundary}"))
                 .send(body.as_slice()).map_err(api_error)?;
-            let v:Value=res.body_mut().read_json()?;
+            let v=read_openai(&mut res,&self.stt,&self.keys[1])?;
             return Ok(v["text"].as_str().ok_or("Ярианы хариу алга")?.trim().to_owned())
         }
         let data=STANDARD.encode(wav(audio));
@@ -136,7 +137,7 @@ fn model_id(id:&str)->bool{
     !id.is_empty() && id.len()<=256 && id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:-".contains(&b))
 }
 fn agent()->ureq::Agent{
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).max_redirects(0).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(25))).max_redirects(0).build())
 }
 fn api_error(e:ureq::Error)->String{
     match e {
@@ -147,7 +148,7 @@ fn api_error(e:ureq::Error)->String{
 pub fn catalog(key:&str)->Result<Vec<String>>{
     let mut res=agent().get("https://api.openai.com/v1/models")
         .header("Authorization",format!("Bearer {}",key.trim())).call().map_err(api_error)?;
-    let v:Value=res.body_mut().read_json()?;
+    let v=read_openai(&mut res,"Загвар",key)?;
     let mut ids:Vec<String>=v["data"].as_array().ok_or("Жагсаалт алга")?.iter()
         .filter_map(|x|x["id"].as_str()).filter(|x|model_id(x)).map(str::to_owned).collect();
     ids.sort();ids.dedup();
@@ -163,7 +164,13 @@ fn response_text(v:&Value)->Option<&str>{
 fn upload(model:&str,audio:&[f32])->(String,Vec<u8>){
     let boundary="RainydiveVoice7a93d20e";
     let mut body=Vec::new();
-    for (field,value) in [("model",model),("language","mn")]{
+    let mut fields=vec![("model",model)];
+    if model.contains("diarize"){
+        fields.push(("chunking_strategy","auto"));
+    }else{
+        fields.push(("prompt","Монгол хэлээр ярьж байна. Монгол кириллээр буулгана уу."));
+    }
+    for (field,value) in fields{
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").as_bytes());
     }
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
@@ -185,4 +192,42 @@ fn openai_contract(){
     assert_eq!(response_text(&v),Some("calc"));
     v["status"]=json!("incomplete");
     assert_eq!(response_text(&v),None);
+}
+
+pub fn speech_model(id:&str)->bool{
+    model_id(id) && (matches!(id,"whisper-1"|"gpt-transcribe"|"gpt-4o-transcribe"|"gpt-4o-mini-transcribe"|"gpt-4o-transcribe-diarize")
+        || ["gpt-transcribe-","gpt-4o-transcribe-","gpt-4o-mini-transcribe-","gpt-4o-transcribe-diarize-"].iter().any(|p|
+          id.strip_prefix(*p).is_some_and(|s|s.len()==10 && s.bytes().all(|b|b.is_ascii_digit()||b==b'-'))))
+}
+fn read_openai(res:&mut ureq::http::Response<ureq::Body>,label:&str,key:&str)->Result<Value>{
+    let status=res.status().as_u16();
+    if (200..300).contains(&status){return Ok(res.body_mut().read_json()?)}
+    let v:Value=res.body_mut().read_json().unwrap_or(Value::Null);
+    Err(reason(status,label,&v,key).into())
+}
+fn reason(status:u16,label:&str,v:&Value,key:&str)->String{
+    let msg=match status{
+        401=>"API түлхүүр хүчингүй байна",
+        403=>"Энэ төсөлд ашиглах эрх байхгүй",
+        429=>"Хүсэлтийн хязгаар эсвэл API үлдэгдлээ шалгана уу",
+        400|404|422=>v["error"]["message"].as_str().unwrap_or("Хүсэлтийн талбар болон загварыг шалгана уу"),
+        _=>"OpenAI хүсэлт амжилтгүй"
+    };
+    let clean=msg.replace(key.trim(),"***").split_whitespace().map(|s|if s.contains("sk-"){"***"}else{s}).collect::<Vec<_>>().join(" ");
+    format!("OpenAI {status} · {label} · {}",clean.chars().take(260).collect::<String>())
+}
+#[test]
+fn transcription_request_and_errors(){
+    for model in ["gpt-transcribe","gpt-4o-mini-transcribe-2025-12-15","whisper-1","gpt-4o-transcribe-diarize"]{
+        assert!(speech_model(model));
+        let (_,body)=upload(model,&[0.;16000]);
+        let s=String::from_utf8_lossy(&body);
+        assert!(!s.contains("name=\"language\""));
+        assert_eq!(s.contains("name=\"prompt\""),!model.contains("diarize"));
+    }
+    assert!(!speech_model("gpt-4.1-mini"));
+    assert!(!speech_model("gpt-realtime"));
+    let v=json!({"error":{"message":"Unsupported model sk-hidden abc123"}});
+    let msg=reason(400,"STT",&v,"abc123");
+    assert!(msg.contains("Unsupported model")&&!msg.contains("sk-hidden")&&!msg.contains("abc123"));
 }

@@ -70,6 +70,7 @@ impl Dive {
 
     fn network(&mut self,ui:&mut Ui,ctx:&Context){
         ui.heading("Үүлэн AI");
+        if self.design.error && self.mic_status.contains("OpenAI"){ui.colored_label(Color32::from_rgb(200,70,65),&self.mic_status);}
         ui.add_space(6.);
         let draft=&mut self.design.draft;
         if !self.design.configured {draft.audio=3;draft.brain=2;self.design.configured=true;}
@@ -213,6 +214,9 @@ impl Dive {
         let box_rect=Rect::from_center_size(at(0.705),vec2(r.width()*0.91,48.));
         ui.painter().rect_filled(box_rect,16,if ui.visuals().dark_mode{Color32::from_rgb(27,43,72)}else{Color32::WHITE});
         ui.painter().rect_stroke(box_rect,16,Stroke::new(1.,Color32::from_rgba_unmultiplied(139,167,211,80)),StrokeKind::Inside);
+        if self.mic.is_none() && self.design.error {
+            ui.interact(box_rect,ui.id().with("error-details"),Sense::hover()).on_hover_text(phrase);
+        }
         let shown=shorten(phrase,(r.width()/15.) as usize);
         let line=ui.painter().text(at(0.705),Align2::CENTER_CENTER,shown,FontId::proportional((r.width()*0.04).min(29.)),if self.transcript.is_empty(){muted}else{ink});
         if self.mic.is_some() && !self.paused {
@@ -717,13 +721,14 @@ fn render_all_modes() {
 
 fn picker(ui:&mut Ui,title:&str,current:&mut String,ids:&[String],audio:bool){
     ui.label(title);
-    let defaults:&[&str]=if audio{&["gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"]}else{&["gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]};
+    let defaults:&[&str]=if audio{&["gpt-transcribe","gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"]}else{&["gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]};
     egui::ComboBox::from_id_salt(title).width(ui.available_width()).selected_text(current.as_str()).show_ui(ui,|ui|{
-        if ids.is_empty(){
+        if ids.is_empty() || (audio && !ids.iter().any(|s|cloud::speech_model(s))){
             for &id in defaults{ui.selectable_value(current,id.to_owned(),id);}
         }else{
             for preferred in [true,false]{
                 for id in ids{
+                    if cloud::speech_model(id)!=audio {continue;}
                     let likely=if audio{id.contains("transcribe")||id.starts_with("whisper")}else{id.starts_with("gpt-")&&!id.contains("audio")&&!id.contains("transcribe")&&!id.contains("realtime")&&!id.contains("image")};
                     if likely==preferred{ui.selectable_value(current,id.clone(),id.as_str());}
                 }
