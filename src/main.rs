@@ -7,6 +7,7 @@ mod voice;
 mod window;
 mod control;
 #[cfg(windows)] mod desktop;
+#[cfg(windows)] mod vision;
 #[cfg(windows)] mod controls;
 #[cfg(windows)] mod front;
 #[cfg(windows)] mod launcher;
@@ -28,6 +29,17 @@ const MUTE: Color32 = Color32::from_rgb(83, 99, 128);
 
 enum Plan { #[cfg(windows)] Desktop(Box<desktop::Job>), Control(control::Target), App { task: Task, dir: PathBuf, files: Vec<PathBuf> }, Window(window::Target) }
 type Reply = (String, Option<Plan>);
+
+fn repair_speech(input:String)->String{
+    match input.trim().trim_end_matches(['.','!']).to_lowercase().as_str(){
+        "оюуны машин лээ"|"оюуны машин нээ"|"тооны машин лээ"|"тооны машинаа лээ"|"тооны машин нэ"|"тооны машин нээх"=> "Тооны машин нээ".into(),
+        _=>input
+    }
+}
+fn complex_goal(s:&str)->bool{
+    let s=s.to_lowercase();
+    ["нээгээд","нээж","дараа нь","тэгээд","болгоод","явуулаад","дараад"," and "," then "].iter().any(|p|s.contains(*p))
+}
 
 fn prepare(input: String, dir: PathBuf) -> rainydive::Result<Reply> {
     if let Some(text) = dictation::payload(&input) {
@@ -94,6 +106,10 @@ fn execute(plan: Plan) -> rainydive::Result<Reply> {
 
 #[derive(Default)]
 struct Dive {
+    visual:bool,
+    #[cfg(windows)] link:vision::Link,
+    #[cfg(windows)] questions:Option<Receiver<vision::Question>>,
+    #[cfg(windows)] question:Option<vision::Question>,
     stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
     agent:bool, progress:Option<Receiver<String>>,
     design: design::Design,
@@ -215,6 +231,11 @@ impl Dive {
             return;
         }
         if control==Speech::Cancel {self.abort_agent();self.reset_prompt();self.message="Цуцаллаа.".into();return;}
+        #[cfg(windows)]
+        if self.question.is_some() && control==Speech::Confirm{
+            if let Some(q)=self.question.take(){let _=q.1.send(true);}
+            return
+        }
         if self.worker.is_some() { self.message="Ажил дуусахад дахин хэлнэ үү.".into(); return; }
         if addressed && words.is_empty() {
             self.pending = None;
@@ -284,12 +305,15 @@ impl Dive {
         if input.is_empty() { return; }
         let saved=personal::corrected(&input);
         let learned=saved.is_some();
-        let input=saved.unwrap_or(input);
+        let input=repair_speech(saved.unwrap_or(input));
+        self.transcript=input.clone();
         self.input.clear();
         if dictation::payload(&input).is_none() { if !learned {self.previous.clone_from(&input);}else{self.previous.clear();} } else { self.previous.clear(); }
         self.dispatch(ctx,input,learned);
     }
-    fn abort_agent(&self){self.stop.store(true,std::sync::atomic::Ordering::Release);}
+    fn abort_agent(&self){
+        #[cfg(windows)] self.link.stop.ask();
+        self.stop.store(true,std::sync::atomic::Ordering::Release);}
     fn dispatch(&mut self,ctx:&Context,input:String,learned:bool){
         if self.worker.is_some() || self.pending.is_some(){return;}
         let dir = self.folder.clone().unwrap_or_else(directory);
@@ -300,15 +324,32 @@ impl Dive {
         let (updates,progress)=mpsc::channel();
         self.progress=Some(progress);
         let agent=self.agent && online.brain==2;
+        #[cfg(windows)]
+        let vision_link=if agent && self.visual{
+            let (tx,rx)=mpsc::channel();
+            self.questions=Some(rx);
+            self.link=vision::Link{questions:Some(tx),..Default::default()};
+            Some(self.link.clone())
+        }else{None};
         let immediate = direct && (handsfree::direct(&input) || dictation::payload(&input).is_some());
         self.run(ctx, move || {
             if online.brain!=0 && dictation::payload(&input).is_none() && control::parse(&input).is_none()
-                && window::parse(&input).is_none() && intent::parse(&input,false)==Task::Ask {
+                && window::parse(&input).is_none() && (intent::parse(&input,false)==Task::Ask || (agent && complex_goal(&input))) {
                 if voice::negative(&input){return Ok(("Цуцаллаа.".into(),None))}
                 #[cfg(windows)]
-                if agent{return desktop::start(updates,input,online,cancel,direct);}
+                if agent{
+                    if let Some(link)=vision_link{return vision::run(input,online,link,direct,updates)}
+                    return desktop::start(updates,input,online,cancel,direct);
+                }
                 if let Some(command)=online.understand(&input)? {
-                    return prepare(command.to_string(),dir);
+                    let (label,plan)=prepare(command.to_string(),dir)?;
+                    if direct && handsfree::direct(command) && !cancel.load(std::sync::atomic::Ordering::Acquire){
+                        if let Some(p)=plan{return execute(p)}
+                    }
+                    return Ok((label,plan))
+                }else{
+                    return Err("Команд танигдсангүй. Самбарын горим дээр дарж OpenDive сонгоно уу.".into())
+                
                 }
             }
             if cancel.load(std::sync::atomic::Ordering::Acquire){return Ok(("Цуцаллаа.".into(),None))}
@@ -408,6 +449,10 @@ impl eframe::App for Dive {
             self.reset_prompt();
             self.message = "Тор хаагдлаа.".into();
         }
+        #[cfg(windows)]
+        if let Some(q)=self.questions.as_ref().and_then(|rx|rx.try_recv().ok()){
+            self.question=Some(q);
+        }
         self.poll_voice(ctx);
         if self.worker.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -427,6 +472,7 @@ impl eframe::App for Dive {
                 if self.design.history.len()>20 { self.design.history.remove(0); }
             }
             self.worker = None;
+            #[cfg(windows)] { self.questions=None;self.question=None; }
             if self.paused {
                 self.reset_prompt();
                 self.message = "Түр зогслоо. «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into();
@@ -600,7 +646,7 @@ fn mic_test_is_read_only() {
 #[test]
 fn calculator_voice_regression() {
     let ctx=Context::default();
-    for phrase in ["Тооны машинаа нээ.", "toonii mashinaa nee", "Рэйни, тооны машин нээгээрэй!"] {
+    for phrase in ["Оюуны машин лээ.","Тооны машинаа нээ.", "toonii mashinaa nee", "Рэйни, тооны машин нээгээрэй!"] {
         let mut app=Dive{direct:true,..Default::default()};
         app.hear(&ctx,phrase.to_owned());
         let ((msg,pending),err)=app.worker.take().expect("voice dispatch")
@@ -611,4 +657,10 @@ fn calculator_voice_regression() {
         let rendered=ctx.run(RawInput::default(),|ctx|app.render(ctx));
         assert!(!rendered.shapes.is_empty());
     }
+}
+
+#[test]
+fn speech_correction_is_narrow(){
+    for s in ["Бич, Оюуны машин лээ.","Оюуны машин битгий нээ","тооны машин нээ?"]{ assert_eq!(repair_speech(s.into()),s); }
+    assert!(complex_goal("Chrome нээгээд шинэ таб гарга"));
 }

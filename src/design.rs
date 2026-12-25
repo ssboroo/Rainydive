@@ -7,7 +7,7 @@ const AQUA: Color32 = Color32::from_rgb(0,184,255);
 
 #[derive(Default)]
 pub struct Design {
-    draft_agent:bool, pub escape:Option<Instant>, pub silent:bool, pub muted:bool, pub bold: bool, pub compact: bool,
+    draft_visual:bool, draft_agent:bool, pub escape:Option<Instant>, pub silent:bool, pub muted:bool, pub bold: bool, pub compact: bool,
     pub page: usize,
     pub levels: [f32; 15],
     pub history: Vec<String>,
@@ -73,6 +73,10 @@ impl Dive {
         ui.checkbox(&mut self.direct,"Энгийн үйлдэл болон «Бич…» командыг шууд гүйцэтгэх");
         ui.checkbox(&mut self.design.draft_agent,"OpenDive · Цонхны товч, цэсийг уншиж олон алхмаар ажиллах");
         ui.small("Идэвхжүүлбэл танигдаагүй даалгаварт цонхны гарчиг, програм болон харагдах удирдлагын нэрсийг OpenAI руу илгээнэ. 12 хүртэл алхам тус бүр төлбөртэй байж болно. Нууц мэдээлэлтэй цонхоо хаана уу.");
+        if self.design.draft_agent{
+            ui.checkbox(&mut self.design.draft_visual,"Харааны горим · Идэвхтэй цонхны зураг ашиглах");
+            ui.small("Сонговол алхам бүрд идэвхтэй цонхны зургийг OpenAI руу илгээнэ. Цонх солигдоход дараагийн цонх ч орно. Эмзэг мэдээлэлтэй цонхыг урьдчилж хаана уу.");
+        }
         ui.separator();
         if self.design.error && self.mic_status.contains("OpenAI"){ui.colored_label(Color32::from_rgb(200,70,65),&self.mic_status);}
         ui.add_space(6.);
@@ -142,14 +146,14 @@ impl Dive {
                 self.design.status="Шалгаж байна…".into();
                 std::thread::spawn(move||{let _=tx.send(match cfg.check(){Ok(())=>"Холболт амжилттай".into(),Err(e)=>e.to_string()});});
             }
-            if ui.add(action("Хэрэглэх")).clicked(){apply=true;}
+            if ui.add(action(if self.design.draft_agent{"OpenDive идэвхжүүлэх"}else{"Хэрэглэх"})).clicked(){apply=true;}
             if ui.button("Салгах").clicked(){*draft=Default::default();self.design.draft_agent=false;self.design.ids.clear();self.design.fetching=None;apply=true;}
         });
         if apply{
             if self.design.draft_agent && draft.brain!=2{self.design.status="OpenDive ашиглахдаа OpenAI командын загвар сонгоно уу.".into();return;}
             match draft.validate(){
                 Ok(())=>{
-                    self.agent=self.design.draft_agent;self.online=draft.clone();self.design.muted=false;
+                    self.visual=self.design.draft_agent && self.design.draft_visual;self.agent=self.design.draft_agent;self.online=draft.clone();self.design.muted=false;
                     self.design.status="Сонголтыг идэвхжүүллээ".into();
                     self.design.check=None;
                     if self.mic.is_some(){self.mic=None;self.enrolling=false;self.reset_prompt();}
@@ -204,23 +208,44 @@ impl Dive {
         p.rect_stroke(shell,26,Stroke::new(1.,Color32::from_black_alpha(19)),StrokeKind::Inside);
         let at=|x:f32,y:f32|shell.min+vec2(x,y);
         let hit=|id:&str,center:Pos2,size:Vec2|ui.interact(Rect::from_center_size(center,size),ui.id().with(id),Sense::click());
-        let drag=ui.interact(Rect::from_min_max(at(8.,1.),at(w-98.,38.)),ui.id().with("drag"),Sense::click_and_drag());
+        let drag=ui.interact(Rect::from_min_max(at(8.,1.),at(w-248.,38.)),ui.id().with("drag"),Sense::click_and_drag());
         if drag.drag_started(){ctx.send_viewport_cmd(ViewportCommand::StartDrag);}
         let accent=if pending{Color32::from_rgb(225,126,20)}else if live{Color32::from_rgb(0,164,123)}else{BLUE};
         p.circle_filled(at(23.,22.),4.,accent);
         let state=if pending{"Батлах шаардлагатай"}else if busy{"Ажиллаж байна…"}else if live{"Сонсож байна"}else{"RAINYDIVE"};
         p.text(at(36.,22.),Align2::LEFT_CENTER,state,FontId::proportional(14.),ink);
-        let mode=if self.agent&&self.online.brain==2{"OpenDive"}else{"Энгийн"};
-        if w>420.{p.text(at(w-101.,22.),Align2::RIGHT_CENTER,mode,FontId::proportional(13.),dim);}
+        let mode=if self.visual{"OpenDive · Зураг"}else if self.agent&&self.online.brain==2{"OpenDive · Цэс"}else{"OpenDive асаах"};
+        if !busy && !pending && hit("choose-mode",at(w-167.,22.),vec2(144.,32.)).on_hover_text("OpenDive тохируулах").clicked(){
+            self.design.draft_agent=true;
+            self.design.draft.brain=2;
+            self.compact(ctx,false);self.design.page=9;
+        }
+        if w>420.{p.text(at(w-101.,22.),Align2::RIGHT_CENTER,mode,FontId::proportional(13.),BLUE);}
         let settings=hit("settings",at(w-68.,22.),vec2(36.,30.)).on_hover_text("Тохиргоо");
         for dx in [-6.,0.,6.]{p.circle_filled(at(w-68.+dx,22.),1.7,dim);}
         let hide=hit("hide",at(w-27.,22.),vec2(32.,28.)).on_hover_text("Хураах");
         p.line_segment([at(w-33.,22.),at(w-21.,22.)],Stroke::new(1.6,dim));
         if hide.clicked(){ctx.send_viewport_cmd(ViewportCommand::Minimized(true));}
         if settings.clicked()&&!busy&&!pending{self.compact(ctx,false);self.design.page=9;}
+        #[cfg(windows)]
+        if let Some(q)=&self.question{
+            let question=q.0.clone();
+            let mut yes=false;
+            let mut no=false;
+            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(at(16.,38.),at(w-16.,129.))),|ui|{
+                ScrollArea::vertical().max_height(44.).show(ui,|ui|{ui.label(&question);});
+                ui.horizontal(|ui|{
+                    yes=ui.button("Тийм, гүйцэтгэ").clicked();
+                    no=ui.button("Цуцлах").clicked();
+                    ui.small("30 секунд · Дуугаар баталж болно");
+                });
+            });
+            if yes||no{if let Some(q)=self.question.take(){let _=q.1.send(yes);}}
+            return;
+        }
         let detail:&str=if self.design.error && self.mic_status.contains("OpenAI"){&self.mic_status}
             else if !self.message.is_empty(){&self.message}else if !self.transcript.is_empty(){&self.transcript}
-            else{"Зорилгоо хэлнэ үү эсвэл доор бичнэ үү"};
+            else if !self.online.active(){"OpenDive асаах дээр дарж загвараа сонгоно уу."}else{"Зорилгоо хэлнэ үү эсвэл доор бичнэ үү"};
         let info=hit("detail",at(w/2.,53.),vec2(w-30.,26.)).on_hover_text(detail);
         p.text(at(19.,53.),Align2::LEFT_CENTER,shorten(&detail.replace('\n'," · "),((w-42.)/9.) as usize),FontId::proportional(14.),if self.design.error{Color32::from_rgb(209,60,55)}else{dim});
         if info.clicked()&&!pending&&!busy{self.compact(ctx,false);self.design.page=3;}
@@ -242,7 +267,10 @@ impl Dive {
             p.add(Shape::line((0..=24).map(|j|{let a=j as f32*std::f32::consts::PI/24.;mic+vec2(8.*a.cos(),8.*a.sin())}).collect(),s));
             p.line_segment([mic+vec2(0.,8.),mic+vec2(0.,11.)],s);
         }
-        if mic_hit.clicked()&&!pending{self.toggle_mic(ctx);}
+        if mic_hit.clicked()&&!pending{
+            if self.online.audio==0{self.design.draft_agent=true;self.design.draft.brain=2;self.design.draft.audio=3;}
+            self.toggle_mic(ctx);
+        }
         p.circle_filled(go,22.,if busy{Color32::from_rgb(220,57,57)}else{Color32::from_gray(22)});
         if busy{
             p.rect_filled(Rect::from_center_size(go,Vec2::splat(14.)),3,Color32::WHITE);
@@ -250,7 +278,7 @@ impl Dive {
         }else{p.arrow(go+vec2(0.,9.),vec2(0.,-18.),Stroke::new(2.,Color32::WHITE));}
         let rect=Rect::from_min_max(at(14.,76.),at(w-123.,120.));
         p.rect_filled(rect,22,soft);
-        let edit=ui.put(rect.shrink2(vec2(14.,10.)),TextEdit::singleline(&mut self.input).frame(false).font(FontId::proportional(16.)).hint_text("Юу хийлгэх вэ?").char_limit(600));
+        let edit=ui.put(rect.shrink2(vec2(14.,10.)),TextEdit::singleline(&mut self.input).text_color(ink).frame(false).font(FontId::proportional(16.)).hint_text("Юу хийлгэх вэ?").char_limit(600));
         if !busy && !pending && (go_hit.clicked() || (edit.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter)))){
             let text=self.input.trim().to_owned();
             if !text.is_empty(){self.input.clear();self.dispatch(ctx,text,false);}

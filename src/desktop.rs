@@ -10,7 +10,7 @@ pub struct Job {
     history:Vec<String>, stop:Arc<AtomicBool>, direct:bool,
     pending:Option<(Command,Front,Option<Target>,Instant)>,
 }
-fn restricted(app:&str)->bool{
+pub fn restricted(app:&str)->bool{
     let s=app.to_lowercase();
     ["terminal","powershell","cmd.exe","command prompt","pwsh","regedit","keepass","1password","bitwarden","credential","task manager","security"].iter().any(|k|s.contains(k))
 }
@@ -18,7 +18,7 @@ fn caution(label:&str)->bool{
     let s=label.to_lowercase();
     ["илгээ","устга","төлбөр","төлөх","худалд","захиал","хуваалц","нийтэл","шилжүүл","суулга","батлах","хадгал","нэвтр","зөвшөөр","хаах","татах","download","save","allow","accept","agree","upload","grant","apply","subscribe","order","continue","next step","ok\"","reset","sign in"].iter().any(|k|s.contains(k))
 }
-fn policy(cmd:&Command,goal:&str,label:&str,focus:Option<&Target>)->Result<bool>{
+pub fn policy(cmd:&Command,goal:&str,label:&str,focus:Option<&Target>)->Result<bool>{
     use Command::*;
     let review=match cmd{
         Click{at:Place::Control{..},button:Button::Left,count:1..=2} =>
