@@ -46,14 +46,14 @@ jobs:
         shell: pwsh
         run: pwsh -File scripts/fetch-whisper-sidecar.ps1
 
-      - name: Build & bundle Mongolian fine-tuned Whisper GGML model (Blgn94/whisper-small-mn q5_0)
+      - name: Build & bundle Mongolian fine-tuned Whisper GGML model (Blgn94/whisper-small-mn-v3 q5_0)
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install numpy safetensors
           New-Item -ItemType Directory -Force -Path "src-tauri/sidecar-bundle/models" | Out-Null
           python scripts/build-mongolian-whisper-ggml.py `
-            --repo Blgn94/whisper-small-mn `
+            --repo Blgn94/whisper-small-mn-v3 `
             --out src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin `
             --quantize-bin src-tauri/sidecar-bundle/tools/whisper-quantize.exe `
             --quantize-type q5_0

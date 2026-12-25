@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build the verified Mongolian fine-tuned Whisper GGML model (Blgn94/whisper-small-mn)
+Build the verified Mongolian fine-tuned Whisper GGML model (Blgn94/whisper-small-mn-v3)
 for RAINYDIVE offline speech recognition.
 
 Zero-PyTorch converter: requires only numpy and safetensors.
@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from safetensors.numpy import load_file
 
-DEFAULT_REPO = "Blgn94/whisper-small-mn"
+DEFAULT_REPO = "Blgn94/whisper-small-mn-v3"
 MEL_FILTERS_URL = "https://raw.githubusercontent.com/openai/whisper/main/whisper/assets/mel_filters.npz"
 
 CONV_MAP = {

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const WAVEFORM_BARS: usize = 24;
+/// 400ms pre-roll ring buffer @ 16 kHz mono so initial syllables before VAD triggers are preserved.
+pub const PRE_ROLL_SAMPLES: usize = 6_400;
 
 #[derive(Debug, Error)]
 pub enum AudioError {
@@ -54,8 +57,10 @@ pub struct VadConfig {
 impl Default for VadConfig {
     fn default() -> Self {
         Self {
-            speech_threshold_rms: 0.025,
-            silence_hangover_ms: 650,
+            // Laptop WASAPI mics typically sit around 0.008..0.025 RMS during normal speech.
+            speech_threshold_rms: 0.012,
+            // 950ms hangover prevents splitting natural pauses inside Mongolian sentences.
+            silence_hangover_ms: 950,
         }
     }
 }
@@ -81,7 +86,9 @@ pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
     result
 }
 
-/// Downmix interleaved multi-channel PCM into 16kHz mono f32 via linear resampling.
+/// Downmix interleaved multi-channel PCM into 16kHz mono f32.
+/// Uses box-averaged anti-aliasing when downsampling (e.g. 48kHz/44.1kHz -> 16kHz)
+/// so high-frequency aliasing does not degrade Whisper mel spectrograms.
 pub fn to_16khz_mono(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<f32> {
     if samples.is_empty() || channels == 0 || sample_rate == 0 {
         return Vec::new();
@@ -101,14 +108,53 @@ pub fn to_16khz_mono(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<
     let ratio = sample_rate as f64 / 16_000.0;
     let out_len = ((mono.len() as f64) / ratio).max(1.0) as usize;
     let mut resampled = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src_idx = (i as f64) * ratio;
-        let idx0 = (src_idx.floor() as usize).min(mono.len() - 1);
-        let idx1 = (idx0 + 1).min(mono.len() - 1);
-        let frac = (src_idx - idx0 as f64) as f32;
-        resampled.push(mono[idx0] * (1.0 - frac) + mono[idx1] * frac);
+    if sample_rate > 16_000 {
+        for i in 0..out_len {
+            let start = ((i as f64) * ratio).floor() as usize;
+            let end = ((((i + 1) as f64) * ratio).ceil() as usize)
+                .max(start + 1)
+                .min(mono.len());
+            if start >= mono.len() {
+                resampled.push(*mono.last().unwrap_or(&0.0));
+            } else {
+                let slice = &mono[start..end];
+                let avg = slice.iter().copied().sum::<f32>() / slice.len() as f32;
+                resampled.push(avg);
+            }
+        }
+    } else {
+        for i in 0..out_len {
+            let src_idx = (i as f64) * ratio;
+            let idx0 = (src_idx.floor() as usize).min(mono.len() - 1);
+            let idx1 = (idx0 + 1).min(mono.len() - 1);
+            let frac = (src_idx - idx0 as f64) as f32;
+            resampled.push(mono[idx0] * (1.0 - frac) + mono[idx1] * frac);
+        }
     }
     resampled
+}
+
+/// Remove DC offset and gently normalize quiet laptop microphone recordings toward 0.85 peak
+/// (capped at 12x max gain so pure background noise is never over-amplified).
+pub fn normalize_speech_pcm(samples: &mut [f32]) {
+    if samples.is_empty() {
+        return;
+    }
+    let mean = samples.iter().copied().sum::<f32>() / samples.len() as f32;
+    let mut peak = 0.0f32;
+    for s in samples.iter_mut() {
+        *s -= mean;
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+    }
+    if (0.004..0.85).contains(&peak) {
+        let gain = (0.85 / peak).min(12.0);
+        for s in samples.iter_mut() {
+            *s = (*s * gain).clamp(-1.0, 1.0);
+        }
+    }
 }
 
 /// Compute 24 normalized bar amplitudes (0.0..=1.0) + RMS/dBFS from mono PCM samples.
@@ -135,7 +181,7 @@ pub fn analyze_pcm_frame(samples: &[f32], vad: &VadConfig) -> AudioLevel {
             let slice = &samples[start..end];
             let local_rms = (slice.iter().map(|s| s * s).sum::<f32>() / slice.len() as f32).sqrt();
             // Boost quiet speech gently so UI waveform looks lively and responsive
-            bars.push((local_rms * 4.5).clamp(0.0, 1.0));
+            bars.push((local_rms * 5.5).clamp(0.0, 1.0));
         }
     }
 
@@ -164,6 +210,7 @@ struct CaptureState {
     last_emit: Instant,
     in_speech: bool,
     last_speech_at: Option<Instant>,
+    pre_roll: VecDeque<f32>,
     segment_16k: Vec<f32>,
 }
 
@@ -217,6 +264,7 @@ impl AudioCaptureHandle {
             last_emit: Instant::now() - Duration::from_millis(100),
             in_speech: false,
             last_speech_at: None,
+            pre_roll: VecDeque::with_capacity(PRE_ROLL_SAMPLES + 1024),
             segment_16k: Vec::new(),
         }));
 
@@ -240,13 +288,18 @@ impl AudioCaptureHandle {
                     }
 
                     if level.speech_detected {
-                        st.in_speech = true;
+                        if !st.in_speech {
+                            st.in_speech = true;
+                            // Prepend 400ms pre-roll so the first syllable is never clipped
+                            let pre: Vec<f32> = st.pre_roll.drain(..).collect(); st.segment_16k.extend_from_slice(&pre);
+                        }
                         st.last_speech_at = Some(now);
                         st.segment_16k.extend_from_slice(&mono_16k);
                         // Cap segment at 15 seconds (240,000 samples @ 16kHz)
                         if st.segment_16k.len() > 240_000 {
-                            let seg = std::mem::take(&mut st.segment_16k);
+                            let mut seg = std::mem::take(&mut st.segment_16k);
                             st.in_speech = false;
+                            normalize_speech_pcm(&mut seg);
                             on_segment(seg);
                         }
                     } else if st.in_speech {
@@ -255,12 +308,21 @@ impl AudioCaptureHandle {
                             if now.duration_since(last)
                                 >= Duration::from_millis(vad.silence_hangover_ms)
                             {
-                                let seg = std::mem::take(&mut st.segment_16k);
+                                let mut seg = std::mem::take(&mut st.segment_16k);
                                 st.in_speech = false;
                                 if seg.len() >= 3_200 {
+                                    normalize_speech_pcm(&mut seg);
                                     on_segment(seg);
                                 }
                             }
+                        }
+                    } else {
+                        // Maintain rolling 400ms pre-roll buffer while idle
+                        for &s in &mono_16k {
+                            if st.pre_roll.len() >= PRE_ROLL_SAMPLES {
+                                st.pre_roll.pop_front();
+                            }
+                            st.pre_roll.push_back(s);
                         }
                     }
                 }
@@ -343,9 +405,16 @@ mod tests {
     #[test]
     fn detects_speech_generates_24_bars_and_resamples_to_16k() {
         let vad = VadConfig::default();
+        assert!((vad.speech_threshold_rms - 0.012).abs() < 1e-6);
+        assert_eq!(vad.silence_hangover_ms, 950);
+
         let silent = analyze_pcm_frame(&[0.0; 240], &vad);
         assert!(!silent.speech_detected);
         assert_eq!(silent.bars.len(), WAVEFORM_BARS);
+
+        // Quiet laptop mic speech (0.018 RMS) must trigger VAD
+        let quiet_speech = analyze_pcm_frame(&[0.018; 240], &vad);
+        assert!(quiet_speech.speech_detected);
 
         let loud = analyze_pcm_frame(&[0.25; 240], &vad);
         assert!(loud.speech_detected);
@@ -355,11 +424,29 @@ mod tests {
         let stereo_48k = vec![0.5f32; 480 * 2];
         let mono_16k = to_16khz_mono(&stereo_48k, 2, 48_000);
         assert_eq!(mono_16k.len(), 160);
+        assert!((mono_16k[0] - 0.5).abs() < 1e-5);
 
         assert_eq!(
             filter_local_wake_word("Рэйни, тооны машин нээ", true),
             Some("тооны машин нээ".into())
         );
         assert_eq!(filter_local_wake_word("тооны машин нээ", true), None);
+    }
+
+    #[test]
+    fn normalizes_quiet_speech_and_removes_dc_offset() {
+        // Quiet 0.04 amplitude speech riding on +0.05 DC offset
+        let mut pcm = vec![0.09f32, 0.01f32, 0.09f32, 0.01f32];
+        normalize_speech_pcm(&mut pcm);
+        let mean = pcm.iter().sum::<f32>() / pcm.len() as f32;
+        assert!(mean.abs() < 1e-5);
+        let peak = pcm.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        // 0.04 * 12.0 (capped) = 0.48
+        assert!((peak - 0.48).abs() < 0.02);
+
+        // Near-silence must NOT be amplified
+        let mut noise = vec![0.001f32, -0.001f32, 0.001f32, -0.001f32];
+        normalize_speech_pcm(&mut noise);
+        assert!(noise[0].abs() < 0.002);
     }
 }

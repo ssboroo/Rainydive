@@ -155,17 +155,17 @@ pub fn normalize_mn(input: &str) -> String {
 /// Strip wake word «Рэйни» / "rainy" prefix if present.
 pub fn strip_wake_word(input: &str) -> (bool, String) {
     let norm = normalize_mn(input);
-    let prefixes = [
-        "рэйни,", "рэйни ", "рейни,", "рейни ", "рэйний,", "рэйний ",
-        "rainy,", "rainy ", "reini,", "reini ",
+    let stems = [
+        "рэйний", "рейний", "рэйни", "рейни", "райни", "рэйне", "рени",
+        "рэйн", "рейн", "rainy", "reini", "raine", "брэн", "брин",
     ];
-    for p in prefixes {
-        if let Some(rest) = norm.strip_prefix(p) {
-            return (true, rest.trim().to_string());
+    for stem in stems {
+        if let Some(after) = norm.strip_prefix(stem) {
+            let trimmed = after.trim_start_matches([',', '.', '!', '?', ':', ' ']);
+            if after.is_empty() || after.starts_with([',', '.', '!', '?', ':', ' ']) {
+                return (true, trimmed.trim().to_string());
+            }
         }
-    }
-    if norm == "рэйни" || norm == "рейни" || norm == "rainy" {
-        return (true, String::new());
     }
     (false, norm)
 }
@@ -431,7 +431,7 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
     let mentions_compute = contains_any(
         &cleaned,
         &[
-            "бод", "тооц", "нэм", "хас", "үрж", "хуваа", "дээр",
+            "бод", "тооц", "нэм", "ням", "хас", "үрж", "хуваа", "дээр",
             "calculate", "compute", "+", "-", "*", "/", "×", "÷", "=",
         ],
     );
@@ -526,7 +526,7 @@ fn parse_volume_command(cleaned: &str) -> Option<VolumeCommand> {
     }
     if contains_any(
         cleaned,
-        &["чанга", "ч ангал", "ихэсгэ", "нэмэ", "өсгө", "up", "changa", "nem"],
+        &["чанга", "ч ангал", "ч янгал", "ихэсгэ", "нэмэ", "өсгө", "up", "changa", "nem"],
     ) {
         return Some(VolumeCommand::Up { steps });
     }

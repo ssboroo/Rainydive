@@ -81,7 +81,12 @@ pub struct AppSettings {
     /// RAINY AI Brain configuration (Cloud AI API + Offline Ollama).
     #[serde(default)]
     pub ai_brain: crate::chat::AiBrainConfig,
+    /// Schema version for one-time legacy settings auto-migration.
+    #[serde(default)]
+    pub settings_version: u32,
 }
+
+pub const CURRENT_SETTINGS_VERSION: u32 = 2;
 
 fn default_true() -> bool {
     true
@@ -99,7 +104,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             mode: OperatingMode::Offline,
-            wake_word_enabled: true,
+            wake_word_enabled: false,
             wake_word: "Рэйни".to_string(),
             dry_run_default: false,
             offline_speech_model: OfflineSpeechModel::WhisperMn,
@@ -115,6 +120,7 @@ impl Default for AppSettings {
             telegram_enabled: false,
             telegram_allowed_chat_id: None,
             ai_brain: crate::chat::AiBrainConfig::default(),
+            settings_version: CURRENT_SETTINGS_VERSION,
         }
     }
 }
@@ -171,10 +177,18 @@ impl PersonalStore {
     }
 
     pub fn load_settings(&self) -> AppSettings {
-        fs::read_to_string(self.settings_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let Some(raw) = fs::read_to_string(self.settings_path()).ok() else {
+            return AppSettings::default();
+        };
+        let mut settings: AppSettings = serde_json::from_str(&raw).unwrap_or_default();
+        if settings.settings_version < CURRENT_SETTINGS_VERSION {
+            // Auto-migrate v2.0/v2.1/v2.2.0 installs to bundled Mongolian Whisper & instant Listen mode
+            settings.offline_speech_model = OfflineSpeechModel::WhisperMn;
+            settings.wake_word_enabled = false;
+            settings.settings_version = CURRENT_SETTINGS_VERSION;
+            let _ = self.save_settings(&settings);
+        }
+        settings
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), PersonalError> {
