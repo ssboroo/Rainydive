@@ -27,13 +27,36 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: upstream/src-tauri
-      - name: Inventory
+      - name: Localize the complete upstream tree
         working-directory: upstream
         run: |
-          git ls-files src/ src-tauri/src/ bridge/openskydive_bridge/ | Select-String 'locale|lang|voice|speech|tray|gate|\.ts$'
-          git grep -n -E 'Language::German|UiLanguage::English|de-DE|\| "de"' -- src src-tauri/src bridge/openskydive_bridge
+          python ../openskydive-mn/apply.py
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
           npm ci
-          npm run typecheck
-      - name: Check runtime
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          npm run build
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          npx vitest run tests/mn.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openSkydive-MN-source
+          path: openSkydive-MN-source.zip
+          if-no-files-found: error
+      - name: Build full Windows NSIS installer with runtime and check bundled bridge
         working-directory: upstream
-        run: ./scripts/bundle-runtime.ps1
+        run: ./scripts/build-exe.ps1
+      - name: Verify languages, risk checks and installer
+        working-directory: upstream
+        run: |
+          $env:PYTHONPATH = "$PWD/bridge"
+          ./build/runtime/python.exe -B -s -c "from openskydive_bridge import gate,languages; assert languages.language('mn').bcp47=='mn-MN'; assert all(gate._RISKY_ELSEWHERE.search(x) for x in ['Илгээх','Устгах','Төлөх','Send','Delete'][:3]); assert gate._CONFIRM.fullmatch('Зөвшөөрөх')"
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Get-FileHash | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openSkydive-MN-Windows-x64
+          path: |
+            upstream/src-tauri/target/release/bundle/nsis/*-setup.exe
+            upstream/RAINYDIVE-MN.md
+            upstream/LICENSE
+          if-no-files-found: error
