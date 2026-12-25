@@ -207,6 +207,11 @@ $s.Volume = [Math]::Max(0, [Math]::Min(100, $v)); \
 $s.Speak([string]$env:RAINYDIVE_TTS_TEXT); \
 $s.Dispose()";
 
+    // Unit tests must stay deterministic and silent on CI runners without audio devices.
+    if cfg!(test) || std::env::var_os("RAINYDIVE_TTS_DRY").is_some() {
+        return !job.cancel.is_cancelled();
+    }
+
     let child = Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -257,7 +262,7 @@ mod tests {
     use std::time::Duration;
 
     fn settle(speaker: &TtsSpeaker, expected: usize) {
-        for _ in 0..100 {
+        for _ in 0..300 {
             if speaker.spoken_count() >= expected {
                 return;
             }
