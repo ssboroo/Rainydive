@@ -80,11 +80,9 @@ fn encode_png(size: u32, rgba: &[u8]) -> Vec<u8> {
 type Rgba = [u8; 4];
 
 const BLUE: Rgba = [0x17, 0x64, 0xFF, 255];
-const BLUE_DEEP: Rgba = [0x0E, 0x45, 0xC9, 255];
-const INK: Rgba = [0x11, 0x18, 0x27, 255];
 const WHITE: Rgba = [0xFF, 0xFF, 0xFF, 255];
-const CYAN: Rgba = [0x67, 0xE8, 0xF9, 255];
 const FROST: Rgba = [0xF5, 0xF7, 0xFA, 255];
+const RIM: Rgba = [0xE3, 0xE8, 0xEF, 255];
 
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
@@ -104,79 +102,101 @@ fn sd_round_rect(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-fn in_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> bool {
-    let dx = px - cx;
-    let dy = py - cy;
-    dx * dx + dy * dy <= r * r
-}
+type Pt = (f32, f32);
 
-fn cross(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    ax * by - ay * bx
-}
-
-fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let d1 = cross(b.0 - a.0, b.1 - a.1, p.0 - a.0, p.1 - a.1);
-    let d2 = cross(c.0 - b.0, c.1 - b.1, p.0 - b.0, p.1 - b.1);
-    let d3 = cross(a.0 - c.0, a.1 - c.1, p.0 - c.0, p.1 - c.1);
-    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(neg && pos)
-}
-
-/// Raindrop: round bulb plus a pointed tip above it.
-fn in_raindrop(px: f32, py: f32) -> bool {
-    let (cx, cy, r) = (0.345, 0.585, 0.168);
-    if in_circle(px, py, cx, cy, r) {
-        return true;
+fn cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, out: &mut Vec<Pt>) {
+    const N: usize = 40;
+    for i in 0..N {
+        let t = i as f32 / N as f32;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
+        let y = u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
+        out.push((x, y));
     }
-    let tip = (cx, 0.205);
-    let left = (cx - r * 0.93, cy - r * 0.37);
-    let right = (cx + r * 0.93, cy - r * 0.37);
-    in_triangle((px, py), tip, left, right)
 }
 
-/// Three rising diagonal soundwave bars (rounded capsules), slanted up-right.
-const BARS: [(f32, f32, f32); 3] = [
-    // (center x at mid height, half height, unused)
-    (0.585, 0.105, 0.0),
-    (0.705, 0.175, 0.0),
-    (0.825, 0.245, 0.0),
+/// Raindrop outline copied from `RainyLogo` variant "blue-circle" (viewBox 0 0 36 36):
+/// M18 7.5 C18 7.5 10.8 15.6 10.8 20.6 C10.8 24.65 14.02 27.8 18 27.8
+/// C21.98 27.8 25.2 24.65 25.2 20.6 C25.2 15.6 18 7.5 18 7.5 Z
+fn drop_polygon() -> Vec<Pt> {
+    let mut p = Vec::new();
+    cubic((18.0, 7.5), (18.0, 7.5), (10.8, 15.6), (10.8, 20.6), &mut p);
+    cubic((10.8, 20.6), (10.8, 24.65), (14.02, 27.8), (18.0, 27.8), &mut p);
+    cubic((18.0, 27.8), (21.98, 27.8), (25.2, 24.65), (25.2, 20.6), &mut p);
+    cubic((25.2, 20.6), (25.2, 15.6), (18.0, 7.5), (18.0, 7.5), &mut p);
+    p
+}
+
+/// Three rising diagonal bars inside the drop, same coordinates and 1.9 stroke as the UI logo.
+const BARS: [(Pt, Pt); 3] = [
+    ((14.2, 22.1), (16.4, 19.1)),
+    ((17.0, 23.3), (20.2, 17.8)),
+    ((20.3, 22.6), (22.2, 19.4)),
 ];
-const BAR_HALF_WIDTH: f32 = 0.040;
-const BAR_SLANT: f32 = 0.22; // dx per unit dy
-const BAR_MID_Y: f32 = 0.535;
+const BAR_HALF_WIDTH: f32 = 1.9 / 2.0;
 
-fn in_bar(px: f32, py: f32, bar: usize) -> bool {
-    let (cx, hh, _) = BARS[bar];
-    // Slant: shift x depending on vertical offset from the middle.
-    let sx = px + (py - BAR_MID_Y) * BAR_SLANT;
-    sd_round_rect(sx, py, cx, BAR_MID_Y, BAR_HALF_WIDTH, hh, BAR_HALF_WIDTH) <= 0.0
+fn in_polygon(x: f32, y: f32, poly: &[Pt]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) {
+            let xint = (xj - xi) * (y - yi) / (yj - yi) + xi;
+            if x < xint {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
 }
 
-/// Colour of the icon at normalized coordinates (0..1), premultiplied later.
-fn sample(px: f32, py: f32) -> Rgba {
-    // Outer rounded square with a subtle deep-ink rim.
-    let d_outer = sd_round_rect(px, py, 0.5, 0.5, 0.47, 0.47, 0.215);
+/// Distance to a segment; with a radius this is a round-capped stroke.
+fn dist_segment(px: f32, py: f32, a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 {
+        0.0
+    } else {
+        (((px - a.0) * dx + (py - a.1) * dy) / l2).clamp(0.0, 1.0)
+    };
+    let qx = px - (a.0 + t * dx);
+    let qy = py - (a.1 + t * dy);
+    (qx * qx + qy * qy).sqrt()
+}
+
+/// Logo diameter relative to the icon canvas.
+const LOGO_DIAMETER: f32 = 0.74;
+
+/// Colour of the icon at normalized coordinates (0..1).
+fn sample(px: f32, py: f32, drop: &[Pt]) -> Rgba {
+    // Frosted-white rounded-square app tile.
+    let d_outer = sd_round_rect(px, py, 0.5, 0.5, 0.468, 0.468, 0.205);
     if d_outer > 0.0 {
         return [0, 0, 0, 0];
     }
-    let mut col = if d_outer > -0.028 {
-        mix(INK, BLUE, 0.35)
-    } else {
-        // Gentle vertical gradient from bright blue to deeper blue.
-        mix(BLUE, BLUE_DEEP, ((py - 0.1) / 0.85).clamp(0.0, 1.0) * 0.55)
-    };
-
-    if in_raindrop(px, py) {
-        col = WHITE;
-        // Small frosted highlight inside the bulb.
-        if in_circle(px, py, 0.29, 0.60, 0.045) {
-            col = mix(FROST, CYAN, 0.55);
-        }
+    let mut col = mix(WHITE, FROST, py);
+    if d_outer > -0.012 {
+        col = RIM;
     }
-    for (i, colour) in [WHITE, mix(WHITE, CYAN, 0.6), CYAN].iter().enumerate() {
-        if in_bar(px, py, i) {
-            col = *colour;
+
+    // Exact interface logo: blue circle, white raindrop, three blue diagonal bars.
+    let scale = LOGO_DIAMETER / 36.0;
+    let lx = (px - 0.5) / scale + 18.0;
+    let ly = (py - 0.5) / scale + 18.0;
+    let dx = lx - 18.0;
+    let dy = ly - 18.0;
+    if dx * dx + dy * dy <= 18.0 * 18.0 {
+        col = BLUE;
+        if in_polygon(lx, ly, drop) {
+            col = WHITE;
+            for (a, b) in BARS {
+                if dist_segment(lx, ly, a, b) <= BAR_HALF_WIDTH {
+                    col = BLUE;
+                    break;
+                }
+            }
         }
     }
     col
@@ -185,6 +205,7 @@ fn sample(px: f32, py: f32) -> Rgba {
 /// Render the RAINY STUDIO icon at the given size with 4x4 supersampling.
 fn render_icon(size: u32) -> Vec<u8> {
     const SS: u32 = 4;
+    let drop = drop_polygon();
     let mut out = vec![0u8; (size * size * 4) as usize];
     let n = (SS * SS) as f32;
     for y in 0..size {
@@ -194,7 +215,7 @@ fn render_icon(size: u32) -> Vec<u8> {
                 for sx in 0..SS {
                     let px = (x as f32 + (sx as f32 + 0.5) / SS as f32) / size as f32;
                     let py = (y as f32 + (sy as f32 + 0.5) / SS as f32) / size as f32;
-                    let c = sample(px, py);
+                    let c = sample(px, py, &drop);
                     let alpha = c[3] as f32 / 255.0;
                     r += c[0] as f32 * alpha;
                     g += c[1] as f32 * alpha;
