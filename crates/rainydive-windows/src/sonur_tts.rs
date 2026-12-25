@@ -60,49 +60,49 @@ struct VoiceDef {
 const VOICE_DEFS: &[VoiceDef] = &[
     VoiceDef {
         id: "female1_fast",
-        name_mn: "Эмэгтэй 1 · Хурдан (Бэлэн)",
+        name_mn: "RAINY Хоолой 1 (Шуурхай · Эмэгтэй)",
         tts_file: "female1_80.onnx",
         vocoder_file: "female1_80_vocoder.onnx",
         fallback_vocoder: "female1_80_vocoder.onnx",
     },
     VoiceDef {
         id: "female1",
-        name_mn: "Эмэгтэй 1 · Өндөр чанар",
+        name_mn: "RAINY Хоолой 1 (Эмэгтэй)",
         tts_file: "female1.onnx",
         vocoder_file: "female1_vocoderv3.onnx",
         fallback_vocoder: "female1_vocoder.onnx",
     },
     VoiceDef {
         id: "female2",
-        name_mn: "Эмэгтэй 2 · Чимэгэ",
+        name_mn: "RAINY Хоолой 2 (Эмэгтэй)",
         tts_file: "female2.onnx",
         vocoder_file: "female2_vocoderv3.onnx",
         fallback_vocoder: "female2_vocoder.onnx",
     },
     VoiceDef {
         id: "female3",
-        name_mn: "Эмэгтэй 3 · Зөөлөн",
+        name_mn: "RAINY Хоолой 3 (Эмэгтэй)",
         tts_file: "female3.onnx",
         vocoder_file: "female3_vocoderv3.onnx",
         fallback_vocoder: "female3_vocoder.onnx",
     },
     VoiceDef {
         id: "male1",
-        name_mn: "Эрэгтэй 1 · Тод",
+        name_mn: "RAINY Хоолой 4 (Эрэгтэй)",
         tts_file: "male1.onnx",
         vocoder_file: "male1_vocoderv3.onnx",
         fallback_vocoder: "male1_vocoder.onnx",
     },
     VoiceDef {
         id: "male2",
-        name_mn: "Эрэгтэй 2 · Намдуу",
+        name_mn: "RAINY Хоолой 5 (Эрэгтэй)",
         tts_file: "male2.onnx",
         vocoder_file: "male2_vocoderv3.onnx",
         fallback_vocoder: "male2_vocoder.onnx",
     },
     VoiceDef {
         id: "male3",
-        name_mn: "Эрэгтэй 3 · Тэнцвэртэй",
+        name_mn: "RAINY Хоолой 6 (Эрэгтэй)",
         tts_file: "male3.onnx",
         vocoder_file: "male3_vocoderv3.onnx",
         fallback_vocoder: "male3_vocoder.onnx",
@@ -542,7 +542,7 @@ pub fn download_sonur_voice_pack(dest_dir: &Path, cancel: &CancelToken) -> Resul
     let mut resp = agent
         .get(SONUR_PACK_URL)
         .call()
-        .map_err(|e| format!("Чимэгэ Сонур багц татаж чадсангүй: {e}"))?;
+        .map_err(|e| format!("RAINY Хоолой багц татаж чадсангүй: {e}"))?;
 
     let mut out = File::create(&tmp_zip).map_err(|e| format!("Түр файл үүсгэж чадсангүй: {e}"))?;
     let mut reader = resp.body_mut().as_reader();

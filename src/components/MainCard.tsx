@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { bridge } from "../lib/bridge";
 import {
   CheckCircle2,
+  MessageCircle,
   Mic,
   Minus,
   OctagonAlert,
@@ -9,10 +10,11 @@ import {
   RotateCcw,
   Settings,
   ShieldAlert,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
-import type { AppStateSnapshot, GoalTaskState } from "../lib/types";
+import type { AppStateSnapshot, ChatMessage, GoalTaskState, VoiceState } from "../lib/types";
 import { RainyLogo, RainyWordmark } from "./RainyLogo";
 import { Waveform } from "./Waveform";
 import { OnboardingOverlay } from "./OnboardingOverlay";
@@ -59,6 +61,40 @@ export const MainCard: React.FC<MainCardProps> = ({
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [goalTask, setGoalTask] = useState<GoalTaskState | null>(null);
+  const [chatMode, setChatMode] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void bridge.getChatHistory().then((msgs) => {
+      if (alive) setChatMessages(msgs);
+    });
+    let unsubChat: (() => void) | undefined;
+    let unsubVoice: (() => void) | undefined;
+    void bridge.subscribeChatReply((rep) => {
+      setChatMessages((prev) => {
+        const exists = prev.some((m) => m.id === rep.assistant_message.id);
+        if (exists) return prev;
+        return [...prev.slice(-22), rep.user_message, rep.assistant_message];
+      });
+    }).then((u) => {
+      unsubChat = u;
+    });
+    void bridge.subscribeVoiceState((vs) => setVoiceState(vs)).then((u) => {
+      unsubVoice = u;
+    });
+    return () => {
+      alive = false;
+      unsubChat?.();
+      unsubVoice?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (chatMode) chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chatMessages, chatMode]);
 
   useEffect(() => {
     let alive = true;
@@ -95,7 +131,16 @@ export const MainCard: React.FC<MainCardProps> = ({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      await onRunCommand(trimmed);
+      if (chatMode) {
+        const rep = await bridge.sendChatMessage(trimmed, true);
+        setChatMessages((prev) => {
+          const exists = prev.some((m) => m.id === rep.assistant_message.id);
+          if (exists) return prev;
+          return [...prev.slice(-22), rep.user_message, rep.assistant_message];
+        });
+      } else {
+        await onRunCommand(trimmed);
+      }
       setInput("");
     } finally {
       setBusy(false);
@@ -106,8 +151,14 @@ export const MainCard: React.FC<MainCardProps> = ({
     ? "Яаралтай зогссон"
     : state.pending_approval
     ? "Зөвшөөрөл хүлээж байна"
+    : busy || voiceState === "thinking"
+    ? "Бодож байна…"
+    : voiceState === "speaking"
+    ? "Ярьж байна…"
+    : voiceState === "transcribing"
+    ? "Хөрвүүлж байна…"
     : state.listening
-    ? "Сонсож байна"
+    ? "Сонсож байна…"
     : state.agent_state === "paused"
     ? "Түр зогссон"
     : "Бэлэн байна";
@@ -139,6 +190,19 @@ export const MainCard: React.FC<MainCardProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
+            onClick={() => setChatMode((v) => !v)}
+            title="Монгол AI дуут ярилцах горим"
+            className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11px] font-semibold border transition ${
+              chatMode
+                ? "bg-[#1764FF] text-white border-[#1764FF]"
+                : "bg-white/75 text-[#111827] border-[#111827]/[0.08] hover:bg-white"
+            }`}
+          >
+            <MessageCircle className="w-3 h-3" />
+            <span>Ярилцах</span>
+          </button>
+          <button
+            type="button"
             onClick={onMinimizeToPill}
             title="Жижигрүүлэх (Рэйни капсул)"
             className="w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[#111827] hover:bg-[#111827]/[0.06] transition"
@@ -156,18 +220,68 @@ export const MainCard: React.FC<MainCardProps> = ({
         </div>
       </div>
 
-      {/* Center Hero: Mic + Symmetric Blue/Cyan Waveform + Status Headline */}
-      <div className="flex flex-col items-center justify-center py-3 space-y-2.5">
-        <div className="w-9 h-9 rounded-full bg-[#1764FF]/10 flex items-center justify-center text-[#1764FF]">
-          <Mic className="w-4 h-4 stroke-[2.2]" />
+      {chatMode ? (
+        <div className="flex-1 my-2 flex flex-col min-h-[185px] max-h-[215px]">
+          <div className="flex items-center justify-between mb-1.5 px-1">
+            <span className="text-[11px] font-semibold text-[#1764FF]">{headline}</span>
+            {chatMessages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void bridge.clearChatHistory();
+                  setChatMessages([]);
+                }}
+                className="inline-flex items-center gap-1 text-[10.5px] text-[#8E8E93] hover:text-rose-600 transition"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Яриа цэвэрлэх</span>
+              </button>
+            )}
+          </div>
+          <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+            {chatMessages.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 text-[11.5px] text-[#8E8E93]">
+                <p className="font-medium text-[#111827]">RAINY-тэй монголоор ярилцаарай</p>
+                <p className="mt-1">Микрофон дээр дарах эсвэл доор бичээд асуулт, команд өгнө үү.</p>
+              </div>
+            ) : (
+              chatMessages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-[11.5px] leading-snug ${
+                      m.role === "user"
+                        ? "bg-[#1764FF] text-white"
+                        : "bg-white/90 text-[#111827] border border-[#111827]/[0.07]"
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                  {m.role === "assistant" && m.provider && (
+                    <span className="mt-0.5 px-1 text-[9.5px] text-[#8E8E93]">{m.provider}</span>
+                  )}
+                </div>
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </div>
         </div>
+      ) : (
+        /* Center Hero: Mic + Symmetric Blue/Cyan Waveform + Status Headline */
+        <div className="flex flex-col items-center justify-center py-3 space-y-2.5">
+          <div className="w-9 h-9 rounded-full bg-[#1764FF]/10 flex items-center justify-center text-[#1764FF]">
+            <Mic className="w-4 h-4 stroke-[2.2]" />
+          </div>
 
-        <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} bars={state.audio_level.bars} />
+          <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} bars={state.audio_level.bars} />
 
-        <h1 className="text-[22px] font-semibold tracking-tight text-[#111827]">
-          {headline}
-        </h1>
-      </div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-[#111827]">
+            {headline}
+          </h1>
+        </div>
+      )}
 
       {/* Contextual Slim Overlay: Emergency Stop / Approval Card / Command Result */}
       {state.emergency_stopped && (
@@ -271,7 +385,7 @@ export const MainCard: React.FC<MainCardProps> = ({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           disabled={busy}
-          placeholder="Тооны машинаа нээ"
+          placeholder={chatMode ? "RAINY-д бичих эсвэл ярих…" : "Тооны машинаа нээ"}
           className="w-full h-11 px-4 rounded-2xl bg-white/80 border border-[#111827]/[0.09] text-[13.5px] text-[#111827] placeholder:text-[#8E8E93] text-center focus:outline-none focus:bg-white focus:border-[#1764FF]/50 focus:ring-4 focus:ring-[#1764FF]/10 transition"
         />
       </form>

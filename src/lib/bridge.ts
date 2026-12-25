@@ -27,7 +27,12 @@ import type {
   UiElementNode,
   VoicePrefs,
   VoiceState,
-  TranscriptEvent,  SonurStatus,
+  TranscriptEvent,  AiBrainMode,
+  AiBrainStatus,
+  ChatMessage,
+  ChatReply,
+  CloudAiPreset,
+  RainyVoiceStatus,
   SpeechEngineStatus,
   TelegramStatus,
   SpeechEngineTest,
@@ -1219,8 +1224,8 @@ export const bridge = {
     return () => journalListeners.delete(cb);
   },
 
-  async getSonurTtsStatus(): Promise<SonurStatus> {
-    if (isTauriRuntime()) return tauriInvoke("get_sonur_tts_status");
+  async getRainyVoiceStatus(): Promise<RainyVoiceStatus> {
+    if (isTauriRuntime()) return tauriInvoke("get_rainy_voice_status");
     return {
       runtime_available: true,
       runtime_path: "bin/onnxruntime.dll",
@@ -1228,16 +1233,108 @@ export const bridge = {
       active_voice_ready: true,
       tts_dir: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\tts",
       voices: [
-        { id: "female1_fast", name_mn: "Эмэгтэй 1 · Хурдан (Бэлэн)", installed: true, bundled: true, tts_file: "female1_80.onnx", vocoder_file: "female1_80_vocoder.onnx" },
-        { id: "female1", name_mn: "Эмэгтэй 1 · Өндөр чанар", installed: false, bundled: false, tts_file: "female1.onnx", vocoder_file: "female1_vocoderv3.onnx" },
-        { id: "male1", name_mn: "Эрэгтэй 1 · Тод", installed: false, bundled: false, tts_file: "male1.onnx", vocoder_file: "male1_vocoderv3.onnx" },
+        { id: "female1_fast", name_mn: "RAINY Хоолой 1 (Шуурхай · Эмэгтэй)", installed: true, bundled: true, tts_file: "female1_80.onnx", vocoder_file: "female1_80_vocoder.onnx" },
+        { id: "female1", name_mn: "RAINY Хоолой 1 (Эмэгтэй)", installed: false, bundled: false, tts_file: "female1.onnx", vocoder_file: "female1_vocoderv3.onnx" },
+        { id: "male1", name_mn: "RAINY Хоолой 4 (Эрэгтэй)", installed: false, bundled: false, tts_file: "male1.onnx", vocoder_file: "male1_vocoderv3.onnx" },
       ],
     };
   },
 
-  async downloadSonurVoices(): Promise<SonurStatus> {
-    if (isTauriRuntime()) return tauriInvoke("download_sonur_voices");
-    return this.getSonurTtsStatus();
+  async downloadRainyVoices(): Promise<RainyVoiceStatus> {
+    if (isTauriRuntime()) return tauriInvoke("download_rainy_voices");
+    return this.getRainyVoiceStatus();
+  },
+
+  async getAiBrainStatus(): Promise<AiBrainStatus> {
+    if (isTauriRuntime()) return tauriInvoke("get_ai_brain_status");
+    return {
+      mode: "auto",
+      cloud_preset: "groq",
+      cloud_base_url: "https://api.groq.com/openai/v1",
+      cloud_model: "llama-3.3-70b-versatile",
+      has_cloud_key: false,
+      ollama_url: "http://127.0.0.1:11434",
+      ollama_model: "qwen2.5:7b",
+      ollama_online: false,
+      ollama_models: [],
+      auto_listen: true,
+    };
+  },
+
+  async probeOllamaModels(ollamaUrl: string): Promise<string[]> {
+    if (isTauriRuntime()) return tauriInvoke("probe_ollama_models", { ollamaUrl });
+    return [];
+  },
+
+  async saveAiBrainConfig(input: {
+    mode: AiBrainMode;
+    cloudPreset: CloudAiPreset;
+    cloudBaseUrl: string;
+    cloudModel: string;
+    cloudApiKey: string | null;
+    ollamaUrl: string;
+    ollamaModel: string;
+    autoListen: boolean;
+  }): Promise<AiBrainStatus> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("save_ai_brain_config", {
+        mode: input.mode,
+        cloudPreset: input.cloudPreset,
+        cloudBaseUrl: input.cloudBaseUrl,
+        cloudModel: input.cloudModel,
+        cloudApiKey: input.cloudApiKey && input.cloudApiKey.trim() ? input.cloudApiKey.trim() : null,
+        ollamaUrl: input.ollamaUrl,
+        ollamaModel: input.ollamaModel,
+        autoListen: input.autoListen,
+      });
+    }
+    return {
+      mode: input.mode,
+      cloud_preset: input.cloudPreset,
+      cloud_base_url: input.cloudBaseUrl,
+      cloud_model: input.cloudModel,
+      has_cloud_key: Boolean(input.cloudApiKey),
+      ollama_url: input.ollamaUrl,
+      ollama_model: input.ollamaModel,
+      ollama_online: false,
+      ollama_models: [],
+      auto_listen: input.autoListen,
+    };
+  },
+
+  async sendChatMessage(text: string, speak = true): Promise<ChatReply> {
+    if (isTauriRuntime()) return tauriInvoke("send_chat_message", { text, speak });
+    const now = new Date().toISOString();
+    return {
+      user_message: { id: "u-" + Date.now(), role: "user", text, provider: null, timestamp: now },
+      assistant_message: {
+        id: "a-" + Date.now(),
+        role: "assistant",
+        text: "Сайн байна уу! Би RAINY байна. Танд өнөөдөр юугаар туслах вэ?",
+        provider: "RAINY Офлайн",
+        timestamp: now,
+      },
+      provider: "RAINY Офлайн",
+      used_fallback: true,
+      executed_action: false,
+    };
+  },
+
+  async getChatHistory(): Promise<ChatMessage[]> {
+    if (isTauriRuntime()) return tauriInvoke("get_chat_history");
+    return [];
+  },
+
+  async clearChatHistory(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("clear_chat_history");
+  },
+
+  async subscribeChatReply(cb: (reply: ChatReply) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<ChatReply>("rainydive://chat-reply", (e) => cb(e.payload));
+    }
+    return () => {};
   },
 
   async getTelegramStatus(): Promise<TelegramStatus> {

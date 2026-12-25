@@ -24,7 +24,10 @@ import type {
   CloudSttProvider,
   DownloadProgress,
   ModelInfo,
-  SonurStatus,
+  AiBrainMode,
+  AiBrainStatus,
+  CloudAiPreset,
+  RainyVoiceStatus,
   SpeechEngineStatus,
   TelegramStatus,
 } from "../lib/types";
@@ -70,9 +73,21 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   const [engine, setEngine] = useState<SpeechEngineStatus | null>(null);
   const [engineNote, setEngineNote] = useState<string | null>(null);
   const [engineChecking, setEngineChecking] = useState(false);
-  const [sonur, setSonur] = useState<SonurStatus | null>(null);
-  const [sonurDownloading, setSonurDownloading] = useState(false);
-  const [sonurNote, setSonurNote] = useState<string | null>(null);
+  const [rainyVoice, setRainyVoice] = useState<RainyVoiceStatus | null>(null);
+  const [voiceDownloading, setVoiceDownloading] = useState(false);
+  const [voicePackNote, setVoicePackNote] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiBrainStatus | null>(null);
+  const [aiMode, setAiMode] = useState<AiBrainMode>("auto");
+  const [aiPreset, setAiPreset] = useState<CloudAiPreset>("groq");
+  const [aiBaseUrl, setAiBaseUrl] = useState("https://api.groq.com/openai/v1");
+  const [aiCloudModel, setAiCloudModel] = useState("llama-3.3-70b-versatile");
+  const [aiKeyInput, setAiKeyInput] = useState("");
+  const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
+  const [ollamaModel, setOllamaModel] = useState("qwen2.5:7b");
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [aiAutoListen, setAiAutoListen] = useState(true);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const [tgStatus, setTgStatus] = useState<TelegramStatus | null>(null);
   const [tgEnabled, setTgEnabled] = useState(false);
   const [tgTokenInput, setTgTokenInput] = useState("");
@@ -88,11 +103,21 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
       bridge.getAutostart(),
       bridge.getVoicePrefs(),
       bridge.getSpeechEngineStatus(),
-      bridge.getSonurTtsStatus(),
+      bridge.getRainyVoiceStatus(),
       bridge.getTelegramStatus(),
-    ]).then(([devs, mods, auto, prefs, eng, son, tg]) => {
+      bridge.getAiBrainStatus(),
+    ]).then(([devs, mods, auto, prefs, eng, rv, tg, ai]) => {
       setEngine(eng);
-      setSonur(son);
+      setRainyVoice(rv);
+      setAiStatus(ai);
+      setAiMode(ai.mode);
+      setAiPreset(ai.cloud_preset);
+      setAiBaseUrl(ai.cloud_base_url);
+      setAiCloudModel(ai.cloud_model);
+      setOllamaUrl(ai.ollama_url);
+      setOllamaModel(ai.ollama_model);
+      setOllamaModels(ai.ollama_models);
+      setAiAutoListen(ai.auto_listen);
       setTgStatus(tg);
       setTgEnabled(tg.enabled);
       setTgChatIdInput(tg.paired_chat_id ? String(tg.paired_chat_id) : "");
@@ -116,18 +141,74 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
   }, []);
 
 
-  const handleDownloadSonurPack = async () => {
-    if (sonurDownloading) return;
-    setSonurDownloading(true);
-    setSonurNote("Чимэгэ Сонур 6 хоолойн багц татаж байна (~188 MB)…");
+  const handleDownloadVoicePack = async () => {
+    if (voiceDownloading) return;
+    setVoiceDownloading(true);
+    setVoicePackNote("RAINY Хоолой 6 багц татаж байна (~188 MB)…");
     try {
-      const updated = await bridge.downloadSonurVoices();
-      setSonur(updated);
-      setSonurNote("Бүх 6 монгол хоолой амжилттай суулаа!");
+      const updated = await bridge.downloadRainyVoices();
+      setRainyVoice(updated);
+      setVoicePackNote("Бүх 6 RAINY монгол хоолой амжилттай суулаа!");
     } catch (e) {
-      setSonurNote(e instanceof Error ? e.message : String(e));
+      setVoicePackNote(e instanceof Error ? e.message : String(e));
     } finally {
-      setSonurDownloading(false);
+      setVoiceDownloading(false);
+    }
+  };
+
+  const applyCloudPreset = (preset: CloudAiPreset) => {
+    setAiPreset(preset);
+    if (preset === "open_ai") {
+      setAiBaseUrl("https://api.openai.com/v1");
+      setAiCloudModel("gpt-4o-mini");
+    } else if (preset === "groq") {
+      setAiBaseUrl("https://api.groq.com/openai/v1");
+      setAiCloudModel("llama-3.3-70b-versatile");
+    } else if (preset === "gemini") {
+      setAiBaseUrl("https://generativelanguage.googleapis.com/v1beta/openai");
+      setAiCloudModel("gemini-2.5-flash");
+    }
+  };
+
+  const handleProbeOllama = async () => {
+    setAiBusy(true);
+    setAiNote(null);
+    try {
+      const mods = await bridge.probeOllamaModels(ollamaUrl);
+      setOllamaModels(mods);
+      if (mods.length > 0 && !mods.includes(ollamaModel)) {
+        setOllamaModel(mods[0]);
+      }
+      setAiNote(mods.length > 0 ? `Ollama холбогдлоо · ${mods.length} загвар олдлоо` : "Ollama ажиллаж байна, гэхдээ загвар суугаагүй байна");
+    } catch (e) {
+      setAiNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleSaveAiBrain = async () => {
+    setAiBusy(true);
+    setAiNote(null);
+    try {
+      const updated = await bridge.saveAiBrainConfig({
+        mode: aiMode,
+        cloudPreset: aiPreset,
+        cloudBaseUrl: aiBaseUrl,
+        cloudModel: aiCloudModel,
+        cloudApiKey: aiKeyInput.trim() || null,
+        ollamaUrl,
+        ollamaModel,
+        autoListen: aiAutoListen,
+      });
+      setAiStatus(updated);
+      setOllamaModels(updated.ollama_models);
+      setAiKeyInput("");
+      setAiNote("RAINY AI Тархи тохиргоо шифрлэн хадгаллаа");
+    } catch (e) {
+      setAiNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAiBusy(false);
     }
   };
 
@@ -504,48 +585,50 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
                 </span>
               </button>
             </div>
-              {sonur && (
+              {rainyVoice && (
                 <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] space-y-1.5">
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-[10.5px] font-medium text-[#111827]">
-                      Чимэгэ Сонур ONNX (Офлайн)
+                      RAINY Хоолой (Офлайн)
                     </span>
                     <span
                       className={
                         "text-[9.5px] font-semibold px-1.5 py-0.5 rounded " +
-                        (sonur.runtime_available && sonur.active_voice_ready
+                        (rainyVoice.runtime_available && rainyVoice.active_voice_ready
                           ? "bg-emerald-500/12 text-emerald-700"
                           : "bg-amber-500/12 text-amber-700")
                       }
                     >
-                      {sonur.runtime_available && sonur.active_voice_ready ? "Офлайн бэлэн" : "Онлайн нөөц"}
+                      {rainyVoice.runtime_available && rainyVoice.active_voice_ready
+                        ? "RAINY Хоолой (Офлайн)"
+                        : "RAINY Cloud Хоолой"}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <select
-                      aria-label="Чимэгэ Сонур хоолой"
-                      value={voice.tts_voice ?? sonur.active_voice}
+                      aria-label="RAINY Хоолой сонгох"
+                      value={voice.tts_voice ?? rainyVoice.active_voice}
                       onChange={(e) => void saveVoice({ ...voice, tts_voice: e.target.value })}
                       className="flex-1 h-7 px-2 rounded-lg bg-white border border-[#111827]/10 text-[11px] text-[#111827] focus:outline-none focus:border-[#1764FF]"
                     >
-                      {sonur.voices.map((v) => (
+                      {rainyVoice.voices.map((v) => (
                         <option key={v.id} value={v.id} disabled={!v.installed}>
                           {v.name_mn} {v.installed ? "" : "(татаагүй)"}
                         </option>
                       ))}
                     </select>
-                    {sonur.voices.some((v) => !v.installed) && (
+                    {rainyVoice.voices.some((v) => !v.installed) && (
                       <button
                         type="button"
-                        disabled={sonurDownloading}
-                        onClick={() => void handleDownloadSonurPack()}
+                        disabled={voiceDownloading}
+                        onClick={() => void handleDownloadVoicePack()}
                         className="h-7 px-2 rounded-lg bg-white border border-[#1764FF]/30 text-[10px] font-semibold text-[#1764FF] hover:bg-[#1764FF]/10 transition disabled:opacity-50 shrink-0"
                       >
-                        {sonurDownloading ? "Татаж…" : "6 хоолой"}
+                        {voiceDownloading ? "Татаж…" : "6 хоолой"}
                       </button>
                     )}
                   </div>
-                  {sonurNote && <div className="text-[10px] text-[#1764FF]">{sonurNote}</div>}
+                  {voicePackNote && <div className="text-[10px] text-[#1764FF]">{voicePackNote}</div>}
                 </div>
               )}
             {speakNote && <div className="text-[10.5px] text-[#1764FF]">{speakNote}</div>}
@@ -560,6 +643,165 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Row 2.4: RAINY AI Brain (Cloud AI API + Offline Ollama) */}
+      <div className="rounded-2xl bg-white/85 border border-[#111827]/[0.07] shadow-[0_8px_24px_-16px_rgba(15,23,42,0.18)] p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-xl bg-[#1764FF]/10 text-[#1764FF] flex items-center justify-center">
+              <Sparkles className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold text-[#111827]">RAINY AI Тархи · Ярилцах горим</div>
+              <div className="text-[10.5px] text-[#8E8E93]">
+                Cloud AI API (OpenAI / Groq / Gemini) болон Офлайн Ollama хосолсон монгол ярианы тархи
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={
+                "text-[10px] font-semibold px-2 py-0.5 rounded-full " +
+                (aiStatus?.has_cloud_key || aiStatus?.ollama_online
+                  ? "bg-emerald-500/12 text-emerald-700"
+                  : "bg-[#111827]/[0.06] text-[#8E8E93]")
+              }
+            >
+              {aiStatus?.ollama_online
+                ? "Ollama бэлэн"
+                : aiStatus?.has_cloud_key
+                  ? "Cloud AI бэлэн"
+                  : "Тохируулаагүй"}
+            </span>
+          </div>
+        </div>
+
+        {/* Mode selector */}
+        <div className="grid grid-cols-3 gap-1.5">
+          {([
+            ["auto", "Автомат (Cloud → Ollama)"],
+            ["cloud_only", "Зөвхөн Cloud AI"],
+            ["ollama_only", "Зөвхөн Офлайн Ollama"],
+          ] as const).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setAiMode(m)}
+              className={
+                "h-7 rounded-xl text-[11px] font-semibold border transition " +
+                (aiMode === m
+                  ? "bg-[#1764FF]/10 border-[#1764FF]/45 text-[#1764FF]"
+                  : "bg-[#F5F7FA] border-[#111827]/[0.06] text-[#8E8E93] hover:text-[#111827]")
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Cloud AI API */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+          <div className="md:col-span-3 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">Cloud үйлчилгээ</label>
+            <select
+              value={aiPreset}
+              onChange={(e) => applyCloudPreset(e.target.value as CloudAiPreset)}
+              className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            >
+              <option value="groq">Groq</option>
+              <option value="open_ai">OpenAI</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="custom">Custom OpenAI API</option>
+            </select>
+          </div>
+          <div className="md:col-span-3 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">Base URL</label>
+            <input
+              type="text"
+              value={aiBaseUrl}
+              onChange={(e) => setAiBaseUrl(e.target.value)}
+              className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+          <div className="md:col-span-3 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">Загвар (Model)</label>
+            <input
+              type="text"
+              value={aiCloudModel}
+              onChange={(e) => setAiCloudModel(e.target.value)}
+              className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+          <div className="md:col-span-3 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">
+              API Түлхүүр {aiStatus?.has_cloud_key ? "· Хадгалагдсан" : ""}
+            </label>
+            <input
+              type="password"
+              value={aiKeyInput}
+              onChange={(e) => setAiKeyInput(e.target.value)}
+              placeholder={aiStatus?.has_cloud_key ? "•••••••• (шинэчлэх)" : "sk-... / gsk_..."}
+              className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] placeholder:text-[#8E8E93] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+        </div>
+
+        {/* Offline Ollama */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">Офлайн Ollama URL</label>
+            <input
+              type="text"
+              value={ollamaUrl}
+              onChange={(e) => setOllamaUrl(e.target.value)}
+              className="w-full h-8 px-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+            />
+          </div>
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[10.5px] font-medium text-[#111827]">Ollama загвар</label>
+            {ollamaModels.length > 0 ? (
+              <select
+                value={ollamaModel}
+                onChange={(e) => setOllamaModel(e.target.value)}
+                className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+              >
+                {ollamaModels.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={ollamaModel}
+                onChange={(e) => setOllamaModel(e.target.value)}
+                placeholder="qwen2.5:7b"
+                className="w-full h-8 px-2.5 rounded-xl bg-[#F5F7FA] border border-[#111827]/10 text-xs text-[#111827] focus:outline-none focus:border-[#1764FF]"
+              />
+            )}
+          </div>
+          <div className="md:col-span-2 flex items-end">
+            <button
+              type="button"
+              disabled={aiBusy}
+              onClick={() => void handleProbeOllama()}
+              className="w-full h-8 px-2 rounded-xl bg-[#F5F7FA] border border-[#1764FF]/30 text-[#1764FF] text-[11px] font-semibold hover:bg-[#1764FF]/10 transition disabled:opacity-50"
+            >
+              Загвар шалгах
+            </button>
+          </div>
+          <div className="md:col-span-2 flex items-end">
+            <button
+              type="button"
+              disabled={aiBusy}
+              onClick={() => void handleSaveAiBrain()}
+              className="w-full h-8 px-2 rounded-xl bg-[#1764FF] text-white text-[11px] font-semibold hover:bg-[#1252D6] transition disabled:opacity-50"
+            >
+              {aiBusy ? "Хадгалж…" : "Хадгалах"}
+            </button>
+          </div>
+        </div>
+        {aiNote && <div className="text-[10.5px] text-[#1764FF]">{aiNote}</div>}
       </div>
 
       {/* Row 2.5: Telegram Bot Remote Control */}
@@ -781,7 +1023,7 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
               <RainyLogo variant="blue-circle" size={28} />
               <div>
                 <div className="text-xs font-bold tracking-[0.06em] text-[#111827]">RAINY STUDIO</div>
-                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.1.0 · Production · Apache-2.0</div>
+                <div className="text-[10.5px] text-[#8E8E93]">Rainydive v2.2.0 · Production · Apache-2.0</div>
               </div>
             </div>
             <div className="text-right space-y-0.5 text-[11px] text-[#111827]">

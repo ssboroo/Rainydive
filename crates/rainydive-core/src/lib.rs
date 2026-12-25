@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod chat;
 pub mod cloud;
 pub mod excel;
 pub mod intent;
@@ -31,4 +32,10 @@ pub use speech::{
 pub use telegram::{
     authorize_or_pair, get_updates, parse_updates_json, send_message, telegram_help_text,
     verify_bot_token, AuthDecision, TelegramBotInfo, TelegramStatus, TelegramUpdate,
+};
+
+pub use chat::{
+    call_cloud_chat, call_ollama_chat, generate_brain_reply, list_ollama_models,
+    local_mongolian_fallback, sanitize_for_speech, AiBrainConfig, AiBrainMode, AiBrainStatus,
+    ChatMessage, ChatReply, CloudAiPreset, ConversationHistory, RAINY_SYSTEM_PROMPT_MN,
 };

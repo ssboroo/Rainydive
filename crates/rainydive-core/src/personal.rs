@@ -69,7 +69,7 @@ pub struct AppSettings {
     pub tts_volume: u8,
     #[serde(default)]
     pub tts_rate: i8,
-    /// Selected Chimege Sonur ONNX voice id (e.g. "female1_fast", "female1", "male1").
+    /// Selected RAINY Хоолой ONNX voice id (e.g. "female1_fast", "female1", "male1").
     #[serde(default = "default_tts_voice")]
     pub tts_voice: String,
     /// Enable Telegram Bot remote control worker.
@@ -78,6 +78,9 @@ pub struct AppSettings {
     /// Owner's paired Telegram chat ID (auto-paired on first /start when None).
     #[serde(default)]
     pub telegram_allowed_chat_id: Option<i64>,
+    /// RAINY AI Brain configuration (Cloud AI API + Offline Ollama).
+    #[serde(default)]
+    pub ai_brain: crate::chat::AiBrainConfig,
 }
 
 fn default_true() -> bool {
@@ -111,6 +114,7 @@ impl Default for AppSettings {
             tts_voice: default_tts_voice(),
             telegram_enabled: false,
             telegram_allowed_chat_id: None,
+            ai_brain: crate::chat::AiBrainConfig::default(),
         }
     }
 }

@@ -137,7 +137,7 @@ export interface VoicePrefs {
   tts_voice?: string;
 }
 
-export interface SonurVoiceInfo {
+export interface RainyVoiceInfo {
   id: string;
   name_mn: string;
   installed: boolean;
@@ -146,13 +146,45 @@ export interface SonurVoiceInfo {
   vocoder_file: string;
 }
 
-export interface SonurStatus {
+export interface RainyVoiceStatus {
   runtime_available: boolean;
   runtime_path: string | null;
   active_voice: string;
   active_voice_ready: boolean;
-  voices: SonurVoiceInfo[];
+  voices: RainyVoiceInfo[];
   tts_dir: string;
+}
+
+export type AiBrainMode = "auto" | "cloud_only" | "ollama_only";
+export type CloudAiPreset = "open_ai" | "groq" | "gemini" | "custom";
+
+export interface AiBrainStatus {
+  mode: AiBrainMode;
+  cloud_preset: CloudAiPreset;
+  cloud_base_url: string;
+  cloud_model: string;
+  has_cloud_key: boolean;
+  ollama_url: string;
+  ollama_model: string;
+  ollama_online: boolean;
+  ollama_models: string[];
+  auto_listen: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | string;
+  text: string;
+  provider: string | null;
+  timestamp: string;
+}
+
+export interface ChatReply {
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  provider: string;
+  used_fallback: boolean;
+  executed_action: boolean;
 }
 
 export interface TelegramStatus {
@@ -166,7 +198,7 @@ export interface TelegramStatus {
   messages_handled: number;
 }
 
-export type VoiceState = "idle" | "listening" | "transcribing";
+export type VoiceState = "idle" | "listening" | "transcribing" | "thinking" | "speaking";
 
 export interface TranscriptEvent {
   text: string;
