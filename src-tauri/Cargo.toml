@@ -1,0 +1,23 @@
+[package]
+name = "rainydive-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Rainydive v2 — Offline-first Mongolian Voice & Smart Desktop Agent"
+
+[lib]
+name = "rainydive_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rainydive-core.workspace = true
+rainydive-windows.workspace = true
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true

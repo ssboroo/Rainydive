@@ -1,0 +1,359 @@
+import React, { useEffect, useState } from "react";
+import {
+  Activity,
+  Grid3X3,
+  Minimize2,
+  OctagonAlert,
+  RotateCcw,
+  Settings2,
+  Sparkles,
+} from "lucide-react";
+import { MainCard } from "./components/MainCard";
+import { MinimizedPill } from "./components/MinimizedPill";
+import { RainyLogo, RainyWordmark } from "./components/RainyLogo";
+import { bridge, isTauriRuntime } from "./lib/bridge";
+import type {
+  AppSettings,
+  AppStateSnapshot,
+  CustomPhrase,
+  ExpandedTab,
+  JournalEntry,
+  WindowMode,
+} from "./lib/types";
+import { AgentJournal } from "./views/AgentJournal";
+import { Personalization } from "./views/Personalization";
+import { SettingsPrivacy } from "./views/SettingsPrivacy";
+import { ToolsWorkbench } from "./views/ToolsWorkbench";
+
+const SETTINGS_TABS: {
+  id: ExpandedTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: "settings", label: "Тохиргоо ба Нууцлал", icon: Settings2 },
+  { id: "personal", label: "Миний хэллэг", icon: Sparkles },
+  { id: "tools", label: "Хэрэгслүүд", icon: Grid3X3 },
+  { id: "agent", label: "Агент ба Журнал", icon: Activity },
+];
+
+function initialModeFromHash(): WindowMode {
+  const hash = window.location.hash.replace("#", "");
+  if (hash === "pill") return "pill";
+  if (hash === "settings" || hash === "tools" || hash === "personal" || hash === "agent") {
+    return "settings";
+  }
+  return "card";
+}
+
+function initialTabFromHash(): ExpandedTab {
+  const hash = window.location.hash.replace("#", "") as ExpandedTab;
+  return ["settings", "personal", "tools", "agent"].includes(hash) ? hash : "settings";
+}
+
+export const App: React.FC = () => {
+  const [windowMode, setWindowMode] = useState<WindowMode>(initialModeFromHash);
+  const [activeTab, setActiveTab] = useState<ExpandedTab>(initialTabFromHash);
+  const [state, setState] = useState<AppStateSnapshot | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [phrases, setPhrases] = useState<CustomPhrase[]>([]);
+  const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [lastResult, setLastResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    let unsubState: (() => void) | undefined;
+    let unsubJournal: (() => void) | undefined;
+
+    void Promise.all([
+      bridge.getAppState(),
+      bridge.getSettings(),
+      bridge.getPhrases(),
+      bridge.getJournal(),
+    ]).then(([s, cfg, ph, jr]) => {
+      setState(s);
+      setSettings(cfg);
+      setPhrases(ph);
+      setJournal(jr);
+    });
+
+    void bridge.subscribeState((snap) => setState(snap)).then((u) => {
+      unsubState = u;
+    });
+    void bridge
+      .subscribeJournal((entry) => {
+        setJournal((prev) => (prev.some((e) => e.id === entry.id) ? prev : [...prev, entry]));
+      })
+      .then((u) => {
+        unsubJournal = u;
+      });
+
+    return () => {
+      unsubState?.();
+      unsubJournal?.();
+    };
+  }, []);
+
+  // Sync native Tauri window size whenever windowMode changes
+  useEffect(() => {
+    void bridge.setWindowMode(windowMode);
+  }, [windowMode]);
+
+  // Esc collapses expanded Settings back to the compact card
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && windowMode === "settings") {
+        setWindowMode("card");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [windowMode]);
+
+  if (!state || !settings) {
+    return (
+      <div className="h-screen w-screen rainy-canvas flex items-center justify-center text-sm text-[#8E8E93]">
+        RAINYDIVE ачаалж байна...
+      </div>
+    );
+  }
+
+  const refreshAll = async () => {
+    const [s, cfg, jr] = await Promise.all([
+      bridge.getAppState(),
+      bridge.getSettings(),
+      bridge.getJournal(),
+    ]);
+    setState(s);
+    setSettings(cfg);
+    setJournal(jr);
+  };
+
+  const handleRunCommand = async (cmd: string) => {
+    const res = await bridge.runCommand(cmd);
+    setLastResult(res.message_mn);
+    await refreshAll();
+  };
+
+  const inTauri = isTauriRuntime();
+
+  // MODE 1: Minimized Dark #111827 Pill (320x60)
+  if (windowMode === "pill") {
+    return (
+      <div
+        className={`h-screen w-screen flex items-center justify-center ${
+          inTauri ? "bg-transparent" : "rainy-canvas"
+        }`}
+      >
+        <MinimizedPill
+          listening={state.listening || !state.emergency_stopped}
+          onExpandToCard={() => {
+            setWindowMode("card");
+            window.location.hash = "card";
+          }}
+          onToggleListen={(e) => {
+            e.stopPropagation();
+            void bridge.toggleListening(!state.listening).then(setState);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // MODE 2: Default Main Compact Frosted Card (380x420)
+  if (windowMode === "card") {
+    return (
+      <div
+        className={`h-screen w-screen flex items-center justify-center ${
+          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+        }`}
+      >
+        <MainCard
+          state={state}
+          lastResult={lastResult}
+          onDismissResult={() => setLastResult(null)}
+          onMinimizeToPill={() => {
+            setWindowMode("pill");
+            window.location.hash = "pill";
+          }}
+          onOpenSettings={() => {
+            setActiveTab("settings");
+            setWindowMode("settings");
+            window.location.hash = "settings";
+          }}
+          onToggleMode={() => {
+            const next = state.mode === "offline" ? "cloud_agent" : "offline";
+            void bridge.setMode(next).then(refreshAll);
+          }}
+          onToggleListen={() => {
+            void bridge.toggleListening(!state.listening).then(setState);
+          }}
+          onRunCommand={handleRunCommand}
+          onApprove={async (id) => {
+            const entry = await bridge.approveAction(id);
+            setLastResult(entry.summary_mn);
+            await refreshAll();
+          }}
+          onCancelApproval={async () => {
+            const entry = await bridge.cancelAction();
+            setLastResult(entry.summary_mn);
+            await refreshAll();
+          }}
+          onEmergencyStop={async () => {
+            await bridge.triggerEmergencyStop();
+            await refreshAll();
+          }}
+          onResetStop={async () => {
+            await bridge.resetEmergencyStop();
+            await refreshAll();
+          }}
+        />
+      </div>
+    );
+  }
+
+  // MODE 3: Expanded Settings & Tools Window (960x640) — Exact RAINY STUDIO Light Frosted Glass
+  return (
+    <div
+      className={`h-screen w-screen flex items-center justify-center ${
+        inTauri ? "rainy-canvas" : "rainy-canvas p-6"
+      }`}
+    >
+      <div
+        className={`frosted-card flex flex-col overflow-hidden ${
+          inTauri ? "w-full h-full rounded-none" : "w-full max-w-[960px] h-[640px] rounded-[24px]"
+        }`}
+      >
+        {/* Minimal Light Frosted Header */}
+        <header className="h-16 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-[#111827]/[0.07] bg-white/55">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <RainyLogo variant="blue-circle" size={28} />
+            <div className="leading-tight">
+              <RainyWordmark className="text-[14px] block" />
+              <span className="text-[10.5px] text-[#8E8E93]">Тохиргоо ба Хэрэгслүүд</span>
+            </div>
+          </div>
+
+          {/* Compact Pill Tabs */}
+          <nav className="flex items-center gap-1 bg-[#111827]/[0.045] p-1 rounded-2xl">
+            {SETTINGS_TABS.map((t) => {
+              const Icon = t.icon;
+              const active = activeTab === t.id;
+              return (
+                <button
+                  type="button"
+                  key={t.id}
+                  onClick={() => {
+                    setActiveTab(t.id);
+                    window.location.hash = t.id;
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11.5px] font-medium whitespace-nowrap transition ${
+                    active
+                      ? "bg-white text-[#1764FF] shadow-sm"
+                      : "text-[#8E8E93] hover:text-[#111827]"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Controls: Always-reachable Emergency Stop + Хумих */}
+          <div className="flex items-center gap-2 shrink-0">
+            {state.emergency_stopped ? (
+              <button
+                type="button"
+                onClick={() => void bridge.resetEmergencyStop().then(refreshAll)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Сэргээх</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void bridge.triggerEmergencyStop().then(refreshAll)}
+                title="Яаралтай зогсоох (Ctrl+Alt+Pause)"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-500/10 text-rose-600 border border-rose-500/25 hover:bg-rose-500/15 transition"
+              >
+                <OctagonAlert className="w-3.5 h-3.5" />
+                <span>Зогсоох</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setWindowMode("card");
+                window.location.hash = "card";
+              }}
+              title="Жижиг карт руу хумих (Esc)"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-[#111827] border border-[#111827]/10 hover:bg-[#F5F7FA] transition shadow-sm"
+            >
+              <Minimize2 className="w-3.5 h-3.5 text-[#1764FF]" />
+              <span>Хумих</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Active Tab View */}
+        <main className="flex-1 min-h-0 overflow-hidden bg-[#F5F7FA]/45">
+          {activeTab === "settings" && (
+            <SettingsPrivacy
+              state={state}
+              settings={settings}
+              onSaveSettings={async (s) => {
+                setSettings(await bridge.saveSettings(s));
+                await refreshAll();
+              }}
+              onSaveApiKey={async (provider, key) => {
+                await bridge.saveApiKey(provider, key);
+                await refreshAll();
+              }}
+              onClearApiKeys={async () => {
+                await bridge.clearApiKeys();
+                await refreshAll();
+              }}
+            />
+          )}
+
+          {activeTab === "personal" && (
+            <Personalization
+              state={state}
+              settings={settings}
+              phrases={phrases}
+              onSavePhrase={async (p) => {
+                setPhrases(await bridge.savePhrase(p));
+              }}
+              onDeletePhrase={async (id) => {
+                setPhrases(await bridge.deletePhrase(id));
+              }}
+              onSaveSettings={async (s) => {
+                setSettings(await bridge.saveSettings(s));
+                await refreshAll();
+              }}
+            />
+          )}
+
+          {activeTab === "tools" && <ToolsWorkbench onRunCommand={handleRunCommand} />}
+
+          {activeTab === "agent" && (
+            <AgentJournal
+              state={state}
+              journal={journal}
+              onToggleDryRun={() => {
+                void bridge.setDryRun(!state.dry_run).then(refreshAll);
+              }}
+              onEmergencyStop={() => {
+                void bridge.triggerEmergencyStop().then(refreshAll);
+              }}
+              onResetStop={() => {
+                void bridge.resetEmergencyStop().then(refreshAll);
+              }}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};

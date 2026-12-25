@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+    color: #111827;
+  }
+}
+
+/* Soft rainy-glass ambient desktop backdrop for browser preview & light frosted window */
+.rainy-canvas {
+  background:
+    radial-gradient(ellipse 75% 60% at 20% 15%, rgba(23, 100, 255, 0.16), transparent 60%),
+    radial-gradient(ellipse 65% 55% at 85% 20%, rgba(56, 189, 248, 0.22), transparent 58%),
+    radial-gradient(ellipse 70% 60% at 50% 95%, rgba(148, 163, 184, 0.28), transparent 65%),
+    linear-gradient(155deg, #dce8f5 0%, #e8eff7 48%, #d2dfee 100%);
+}
+
+.frosted-card {
+  background: rgba(245, 247, 250, 0.86);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 24px 64px -16px rgba(17, 24, 39, 0.22),
+    0 4px 16px -4px rgba(23, 100, 255, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dark-pill {
+  background: rgba(17, 24, 39, 0.94);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 18px 40px -10px rgba(17, 24, 39, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.studio-surface {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(17, 24, 39, 0.07);
+  box-shadow: 0 2px 10px -2px rgba(17, 24, 39, 0.04);
+}
+
+@keyframes waveBar {
+  0%, 100% {
+    transform: scaleY(0.55);
+  }
+  50% {
+    transform: scaleY(1.08);
+  }
+}
+
+.wave-bar-live {
+  animation: waveBar 1.15s ease-in-out infinite;
+  transform-origin: center;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(17, 24, 39, 0.14);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(17, 24, 39, 0.25);
+}

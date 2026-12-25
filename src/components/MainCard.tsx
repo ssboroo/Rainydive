@@ -1,0 +1,273 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Mic,
+  Minus,
+  OctagonAlert,
+  Pause,
+  RotateCcw,
+  Settings,
+  ShieldAlert,
+  X,
+  XCircle,
+} from "lucide-react";
+import type { AppStateSnapshot } from "../lib/types";
+import { RainyLogo, RainyWordmark } from "./RainyLogo";
+import { Waveform } from "./Waveform";
+
+interface MainCardProps {
+  state: AppStateSnapshot;
+  lastResult: string | null;
+  onDismissResult: () => void;
+  onMinimizeToPill: () => void;
+  onOpenSettings: () => void;
+  onToggleMode: () => void;
+  onToggleListen: () => void;
+  onRunCommand: (cmd: string) => Promise<void>;
+  onApprove: (id: string) => Promise<void>;
+  onCancelApproval: () => Promise<void>;
+  onEmergencyStop: () => Promise<void>;
+  onResetStop: () => Promise<void>;
+}
+
+/**
+ * Exact RAINY STUDIO default compact frosted-glass card (380x420).
+ */
+export const MainCard: React.FC<MainCardProps> = ({
+  state,
+  lastResult,
+  onDismissResult,
+  onMinimizeToPill,
+  onOpenSettings,
+  onToggleMode,
+  onToggleListen,
+  onRunCommand,
+  onApprove,
+  onCancelApproval,
+  onEmergencyStop,
+  onResetStop,
+}) => {
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    try {
+      await onRunCommand(trimmed);
+      setInput("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const headline = state.emergency_stopped
+    ? "Яаралтай зогссон"
+    : state.pending_approval
+    ? "Зөвшөөрөл хүлээж байна"
+    : state.listening
+    ? "Сонсож байна"
+    : state.agent_state === "paused"
+    ? "Түр зогссон"
+    : "Сонсож байна";
+
+  const isOffline = state.mode === "offline";
+
+  return (
+    <div className="frosted-card w-[380px] min-h-[420px] rounded-[26px] p-5 flex flex-col justify-between relative overflow-hidden">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <RainyLogo variant="blue-circle" size={26} />
+          <RainyWordmark className="text-[13px]" />
+          <button
+            type="button"
+            onClick={onToggleMode}
+            title="Офлайн / Cloud горим солих"
+            className="ml-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/75 border border-[#111827]/[0.08] text-[11px] font-medium text-[#111827] hover:bg-white transition"
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isOffline ? "bg-emerald-500" : "bg-[#1764FF]"
+              }`}
+            />
+            <span>{isOffline ? "Офлайн" : "Cloud"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onMinimizeToPill}
+            title="Жижигрүүлэх (Рэйни капсул)"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[#111827] hover:bg-[#111827]/[0.06] transition"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onMinimizeToPill}
+            title="Нуух"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[#111827] hover:bg-[#111827]/[0.06] transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Center Hero: Mic + Symmetric Blue/Cyan Waveform + Status Headline */}
+      <div className="flex flex-col items-center justify-center py-3 space-y-2.5">
+        <div className="w-9 h-9 rounded-full bg-[#1764FF]/10 flex items-center justify-center text-[#1764FF]">
+          <Mic className="w-4 h-4 stroke-[2.2]" />
+        </div>
+
+        <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} />
+
+        <h1 className="text-[22px] font-semibold tracking-tight text-[#111827]">
+          {headline}
+        </h1>
+      </div>
+
+      {/* Contextual Slim Overlay: Emergency Stop / Approval Card / Command Result */}
+      {state.emergency_stopped && (
+        <div className="mb-2.5 rounded-2xl px-3.5 py-2.5 bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-rose-700">
+            <OctagonAlert className="w-4 h-4 shrink-0" />
+            <span>Яаралтай зогсоолт идэвхтэй</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onResetStop()}
+            className="px-2.5 py-1 rounded-xl bg-rose-600 text-white text-[11px] font-semibold flex items-center gap-1 hover:bg-rose-700 transition"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Сэргээх</span>
+          </button>
+        </div>
+      )}
+
+      {!state.emergency_stopped && state.pending_approval && (
+        <div className="mb-2.5 rounded-2xl p-3 bg-amber-500/10 border border-amber-500/30 space-y-2">
+          <div className="flex items-start gap-2">
+            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#111827]">
+                {state.pending_approval.title_mn}
+              </div>
+              <div className="text-[11px] text-[#4B5563] leading-snug">
+                {state.pending_approval.detail_mn}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => void onCancelApproval()}
+              className="px-2.5 py-1 rounded-xl text-[11px] font-medium bg-white/80 text-[#111827] border border-[#111827]/10 hover:bg-white flex items-center gap-1 transition"
+            >
+              <XCircle className="w-3 h-3" />
+              <span>Цуцлах</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onApprove(state.pending_approval!.id)}
+              className="px-3 py-1 rounded-xl text-[11px] font-semibold bg-[#1764FF] text-white hover:bg-[#1252D6] flex items-center gap-1 transition"
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              <span>Зөвшөөрөх</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!state.emergency_stopped && !state.pending_approval && lastResult && (
+        <div className="mb-2.5 rounded-2xl px-3 py-2 bg-white/80 border border-[#111827]/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#1764FF] shrink-0" />
+            <span className="text-[11.5px] text-[#111827] truncate">{lastResult}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissResult}
+            className="text-[#8E8E93] hover:text-[#111827] shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Clean Light Rounded Input Pill */}
+      <form onSubmit={(e) => void submit(e)} className="mb-4">
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          disabled={busy}
+          placeholder="Тооны машинаа нээ"
+          className="w-full h-11 px-4 rounded-2xl bg-white/80 border border-[#111827]/[0.09] text-[13.5px] text-[#111827] placeholder:text-[#8E8E93] text-center focus:outline-none focus:bg-white focus:border-[#1764FF]/50 focus:ring-4 focus:ring-[#1764FF]/10 transition"
+        />
+      </form>
+
+      {/* Bottom 3-Button Circular Dock */}
+      <div className="flex items-center justify-center gap-6 pb-1">
+        {/* Left: Pause / Emergency Stop */}
+        <button
+          type="button"
+          onClick={() => {
+            if (state.listening) {
+              onToggleListen();
+            } else {
+              void onEmergencyStop();
+            }
+          }}
+          title={state.listening ? "Түр зогсоох" : "Яаралтай зогсоох (Ctrl+Alt+Pause)"}
+          className={`w-12 h-12 rounded-full flex items-center justify-center border transition shadow-sm ${
+            state.emergency_stopped
+              ? "bg-rose-500/15 border-rose-500/35 text-rose-600"
+              : "bg-white/80 border-[#111827]/[0.08] text-[#111827] hover:bg-white"
+          }`}
+        >
+          {state.emergency_stopped ? (
+            <OctagonAlert className="w-5 h-5" />
+          ) : (
+            <Pause className="w-4 h-4 fill-[#111827]" />
+          )}
+        </button>
+
+        {/* Center: Large #1764FF Circular Microphone Button */}
+        <button
+          type="button"
+          onClick={onToggleListen}
+          title={state.listening ? "Сонсохоо зогсоох" : "Дуугаар удирдах"}
+          className="w-16 h-16 rounded-full bg-[#1764FF] hover:bg-[#1356DF] active:scale-95 text-white flex items-center justify-center transition shadow-[0_12px_28px_-4px_rgba(23,100,255,0.55)]"
+        >
+          <Mic className="w-6 h-6 stroke-[2.2]" />
+        </button>
+
+        {/* Right: Settings Gear -> Expands to 960x640 Settings & Tools */}
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Тохиргоо ба Хэрэгслүүд"
+          className="w-12 h-12 rounded-full bg-white/80 border border-[#111827]/[0.08] text-[#111827] hover:bg-white flex items-center justify-center transition shadow-sm"
+        >
+          <Settings className="w-5 h-5 stroke-[1.9]" />
+        </button>
+      </div>
+    </div>
+  );
+};
