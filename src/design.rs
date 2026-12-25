@@ -16,7 +16,7 @@ pub struct Design {
     pub started: Option<Instant>,
     size: Option<Vec2>,
     configured:bool,draft:cloud::Settings,
-    ids:Vec<String>, fetching:Option<Receiver<std::result::Result<Vec<String>,String>>>, check:Option<Receiver<String>>,status:String,
+    search:String, ids:Vec<String>, fetching:Option<Receiver<std::result::Result<Vec<String>,String>>>, check:Option<Receiver<String>>,status:String,
     icon:Option<TextureHandle>,wide:bool, alias:String,
 }
 
@@ -95,7 +95,7 @@ impl Dive {
             if i==1{
                 ui.label("OpenAI API түлхүүр");
                 if ui.add(TextEdit::singleline(&mut draft.keys[1]).password(true).desired_width(f32::INFINITY)).changed(){
-                    self.design.ids.clear();self.design.fetching=None;self.design.status.clear();
+                    self.design.search.clear();self.design.ids.clear();self.design.fetching=None;self.design.status.clear();
                 }
                 if ui.add_enabled(!draft.keys[1].trim().is_empty()&&self.design.fetching.is_none(),Button::new("Бүх загварыг татах")).clicked(){
                     let key=draft.keys[1].clone();
@@ -103,6 +103,12 @@ impl Dive {
                     self.design.fetching=Some(rx);
                     self.design.status="Жагсаалт татаж байна…".into();
                     std::thread::spawn(move||{let _=tx.send(cloud::catalog(&key).map_err(|e|e.to_string()));});
+                }
+                if !self.design.ids.is_empty(){
+                    catalog_panel(ui,&self.design.ids,&mut self.design.search,draft);
+                }
+                if draft.brain==2 && specialized(&draft.models[1]){
+                    ui.colored_label(Color32::from_rgb(212,118,28),"Энэ загвар тусгай зориулалттай. Команд тайлбарлах Responses API-д тохирохгүй байж болно.");
                 }
                 ui.small("Ярианд gpt-transcribe, богино командын текстэд GPT-6 Luna санал болгоно. Төслийн эрхээс хамаарч загвараа солино.");
                 if draft.audio==3{picker(ui,"Монгол яриа · Transcriptions",&mut draft.stt,&self.design.ids,true);}
@@ -744,4 +750,42 @@ fn picker(ui:&mut Ui,title:&str,current:&mut String,ids:&[String],audio:bool){
         }
     });
     ui.add(TextEdit::singleline(current).id_salt(("edit",title)).desired_width(f32::INFINITY));
+}
+
+fn specialized(id:&str)->bool{
+    ["image","sora","dall-e","embed","moderation","tts","audio","realtime","search-preview"].iter().any(|s|id.contains(*s))
+}
+fn matching<'a>(ids:&'a [String],query:&str)->Vec<&'a str>{
+    let q=query.trim().to_ascii_lowercase();
+    ids.iter().map(String::as_str).filter(|id|id.to_ascii_lowercase().contains(&q)).collect()
+}
+fn catalog_panel(ui:&mut Ui,ids:&[String],query:&mut String,draft:&mut cloud::Settings){
+    ui.separator();
+    ui.strong(format!("OpenAI · Бүх загвар ({})",ids.len()));
+    ui.horizontal(|ui|{
+        if ui.button("Бүгд").clicked(){query.clear();}
+        ui.add(TextEdit::singleline(query).hint_text("Загварын ID хайх").desired_width(f32::INFINITY));
+    });
+    let rows=matching(ids,query);
+    ui.small(format!("{} / {} · Сонгоод доорх Хэрэглэх товчийг дарна уу.",rows.len(),ids.len()));
+    ScrollArea::vertical().id_salt("all-openai-models").max_height(145.).show(ui,|ui|{
+        for id in rows{
+            let speech=cloud::speech_model(id);
+            let selected=if speech{draft.audio==3 && draft.stt==id}else{draft.brain==2 && draft.models[1]==id};
+            let role=if speech{"Яриа"}else if specialized(id){"Тусгай"}else{"Текст"};
+            if ui.selectable_label(selected,format!("{role}   ·   {id}")).clicked(){
+                if speech{draft.audio=3;draft.stt=id.into();}
+                else{draft.brain=2;draft.models[1]=id.into();}
+            }
+        }
+    });
+    ui.separator();
+}
+#[test]
+fn catalog_shows_all_and_searches(){
+    let ids:Vec<_>=(0..95).map(|i|format!("model-{i}")).collect();
+    assert_eq!(matching(&ids,"").len(),95);
+    assert_eq!(matching(&ids," MODEL-94 "),vec!["model-94"]);
+    assert!(matching(&ids,"absent").is_empty());
+    assert!(specialized("gpt-image-1"));
 }
