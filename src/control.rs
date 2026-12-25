@@ -149,7 +149,7 @@ mod native {
                 _ => return Err("Дэмжигдээгүй товч.".into()),
             }]),
             Action::Dictate => return Err("Текстийг тусад нь шалгана.".into()),
-        }.map_err(|e| format!("OpenDive оролтын алдаа · {e}"))
+        }.map_err(|e| format!("OpenDive оролтын алдаа · {e}").into())
     }
 
     pub fn apply(target: Target) -> Result<String> {

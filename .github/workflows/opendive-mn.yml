@@ -8,12 +8,14 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --bin rainydive
-      - run: cargo +stable build --release --bin rainydive
+      - run: cargo +stable test --release --bin rainydive
+      - run: cargo +stable build --locked --release --bin rainydive
       - uses: actions/upload-artifact@v4
         with:
           name: Rainydive-OpenDive-MN
