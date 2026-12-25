@@ -279,6 +279,11 @@ impl Dive {
             match mic.events.try_recv() {
                 Ok(VoiceEvent::Device(name)) => self.device = name,
                 Ok(VoiceEvent::Words(text)) => self.hear(ctx, text),
+                Ok(VoiceEvent::Late(text)) => {
+                    self.transcript=text;
+                    self.mic_status="Дахин хэлнэ үү".into();
+                    self.message="Танилт 30 секундээс хэтэрсэн тул үйлдлийг цуцаллаа.".into();
+                },
                 Ok(VoiceEvent::Status(s)) => self.mic_status = s.into(),
                 Err(mpsc::TryRecvError::Empty) => break,
                 other => {

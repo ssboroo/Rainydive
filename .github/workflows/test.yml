@@ -75,6 +75,13 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Whisper check failed: $($proc.ExitCode)" }
           Compress-Archive dist/* Rainydive-Offline.zip -CompressionLevel NoCompression
           Get-FileHash Rainydive-*.zip,rainy-mn.bin | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - name: Measure Mongolian decoding with six Google FLEURS recordings
+        if: needs.mongolian.result == 'success'
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python -m pip install numpy requests soundfile
+          python scripts/check_speech.py
       - uses: actions/upload-artifact@v4
         if: hashFiles('Rainydive-Offline.zip') != ''
         with:
@@ -99,4 +106,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create v0.15.0-beta.1 Rainydive-Lite.zip Rainydive-Offline.zip rainy-mn.bin SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.15 Beta 1 · Windows x64" --notes-file BETA.md
+          gh release create v0.15.0-beta.2 Rainydive-Lite.zip Rainydive-Offline.zip rainy-mn.bin SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Rainydive 0.15 Beta 2 · Windows x64" --notes-file BETA.md

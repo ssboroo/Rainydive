@@ -7,7 +7,7 @@ if (Test-Path -LiteralPath $target) {
 } else {
     $tmp = "$target.$([guid]::NewGuid()).part"
     try {
-        curl.exe --fail --location --retry 3 --output $tmp 'https://github.com/ssboroo/Rainydive/releases/download/v0.15.0-beta.1/rainy-mn.bin'
+        curl.exe --fail --location --retry 3 --output $tmp 'https://github.com/ssboroo/Rainydive/releases/download/v0.15.0-beta.2/rainy-mn.bin'
         if ($LASTEXITCODE -ne 0) { throw "Model download failed." }
         if ((Get-FileHash -LiteralPath $tmp).Hash -ne $expected) { throw 'Model checksum mismatch.' }
         [IO.File]::Move($tmp, $target)

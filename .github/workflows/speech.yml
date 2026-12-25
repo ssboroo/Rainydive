@@ -1,10 +1,8 @@
 name: Mongolian voice sample check
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - scripts/check_speech.py
-      - .github/workflows/speech.yml
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -20,7 +18,7 @@ jobs:
           RAINY_FAST: '1'
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = 'https://github.com/ssboroo/Rainydive/releases/download/v0.15.0-beta.1'
+          $base = 'https://github.com/ssboroo/Rainydive/releases/download/v0.15.0-beta.2'
           curl.exe -fsSL --retry 3 "$base/Rainydive-Offline.zip" -o app.zip
           if ($LASTEXITCODE) { throw 'Download failed' }
           $sha = (Get-FileHash app.zip).Hash

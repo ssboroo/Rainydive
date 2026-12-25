@@ -3,7 +3,7 @@ use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Syn
 use crate::recognizer::Recognizer;
 use eframe::egui::Context;
 
-pub enum Event { Device(String), Status(&'static str), Words(String), Error(String) }
+pub enum Event { Device(String), Status(&'static str), Words(String), Late(String), Error(String) }
 #[derive(Default)]
 pub struct Meter {
     pub record: AtomicBool,
@@ -262,7 +262,7 @@ fn listen(stop: Arc<AtomicBool>, emit: &impl Fn(Event), selected:String, meter:A
                     if stop.load(Ordering::Acquire){return Ok(());}
                     for _ in 0..24 { if rx.try_recv().is_err() {break;} }
                     if begin.elapsed()>Duration::from_secs(30) {
-                        emit(Event::Status("Танилт удааширсан тул цуцаллаа"));
+                        emit(Event::Late(text.trim().to_owned()));
                     } else if !text.trim().is_empty() {
                         emit(Event::Words(text.trim().to_owned()));
                         emit(Event::Status("Сонсож байна"));
