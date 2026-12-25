@@ -132,7 +132,7 @@ mod native {
 
     fn send(action: Action, origin: Option<(i32,i32)>) -> Result<()> {
         use opendive_core::{Input, Button, Key, Point};
-        let mut device = opendive_platform::SystemInput;
+        let mut device = crate::opendive_input::SystemInput;
         match action {
             Action::Move(dx,dy) => {
                 let (x,y) = origin.ok_or("Заагч алга.")?;

@@ -6,6 +6,8 @@ mod cloud;
 mod voice;
 mod window;
 mod control;
+#[cfg(windows)]
+mod opendive_input;
 mod dictation;
 mod handsfree;
 mod grid;
