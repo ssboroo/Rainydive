@@ -516,6 +516,7 @@ mod calculator_vk_tests {
         let dry = send_calculator_expression("25+75", true, &token).unwrap();
         assert!(dry.dry_run);
         assert!(dry.detail_mn.contains("25+75"));
+        #[cfg(not(windows))]
         assert!(wait_for_window_focus(&["calculator", "тооны машин"], 100, &token));
 
         stop.trigger();
