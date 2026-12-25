@@ -88,6 +88,7 @@ impl Dive {
         if draft.audio!=0 {ui.label("Микрофон асаалттай үед илэрсэн яриаг сонгосон үйлчилгээ рүү илгээнэ. «Рэйни» шүүлт дараа нь ажиллана.");}
         if draft.brain!=0 {ui.label("Танигдаагүй командын текстийг AI-д илгээнэ. Санал болгосон үйлдлийг батлуулна.");}
         ui.label("Түлхүүр зөвхөн энэ удаа хадгалагдана. Үйлчилгээ төлбөртэй байж болно.");
+        ui.small("Шалгах үед чимээгүй аудио эсвэл жишээ команд илгээнэ.");
         let mut apply=false;
         if let Some(rx)=&self.design.check {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -118,9 +119,9 @@ impl Dive {
         ui.label(&self.design.status);
     }
     fn header(&mut self,ui:&mut Ui,ctx:&Context,ink:Color32){
-        let tex=self.design.icon.get_or_insert_with(||ctx.load_texture("drop",ColorImage::from_rgba_unmultiplied([64,64],&crate::brand::pixels()),Default::default()));
+        let tex=self.design.icon.get_or_insert_with(||ctx.load_texture("drop",ColorImage::from_rgba_unmultiplied([64,64],&crate::brand::pixels()),Default::default())).id();
         ui.horizontal(|ui|{
-            ui.image((tex.id(),Vec2::splat(31.)));
+            ui.image((tex,Vec2::splat(31.)));
             ui.label(RichText::new("RAINYDIVE").strong().size(20.).color(ink));
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                 if !self.mic_test && !self.enrolling && ui.button("Хөвүүлэх").clicked(){self.compact(ctx,true);}
@@ -264,7 +265,7 @@ impl Dive {
 
     fn pause_voice(&mut self) {
         self.reset_prompt();
-        if self.online.audio!=0{self.mic=None;self.mic_status="Микрофон унтарсан".into();return}
+        if self.online.audio!=0{self.mic=None;self.message.clear();self.mic_status="Микрофон унтарсан".into();return}
         self.paused = !self.paused;
         self.message = if self.paused { "Микрофон асаалттай · «Рэйни үргэлжлүүл» гэж хэлнэ үү.".into() } else { String::new() };
     }
