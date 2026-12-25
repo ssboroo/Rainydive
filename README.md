@@ -1,28 +1,78 @@
-# RAINYDIVE v2
+# RAINYDIVE v2.2.1
 
-**Монгол хэл дээрх офлайн тэргүүн дуут удирдлага ба ухаалаг десктоп туслах** (Tauri v2 · Rust · React 19 · Tailwind CSS).
+[![Version](https://img.shields.io/badge/version-2.2.1-0f172a?style=flat-square)](https://github.com/ssboroo/Rainydive)
+[![License](https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square)](./LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0ea5e9?style=flat-square)](#windows-суулгагч-exe--msi-бүтээх-ба-release-гаргах)
+[![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019-16a34a?style=flat-square)](#архитектур-ба-хөгжүүлэлт)
 
-- **Гурван цонхны горим:**
-  - **Үндсэн карт (`380×420`):** Гэрэлт царцсан шилэн минимал дуут карт, долгион, команд оруулах талбар ба 3 товчлуурын док.
-  - **Рэйни капсул (`320×60`):** Жижигрүүлсэн хар `#111827` хөвөгч капсул.
-  - **Тохиргоо ба Хэрэгслүүд (`960×640`):** Зөвхөн Тохиргоо (⚙️) дарахад томорч нээгдэх цэвэрхэн RAINY STUDIO гэрэлт интерфэйс.
-- **Офлайн тэргүүн:** Кирилл болон латин монгол командууд (<10 мс), Whisper MN офлайн яриа танилт, «Рэйни» сэрээх үг дотоод шүүлт.
-- **Ухаалаг Агент:** Алхмын хязгаар, давталтын хамгаалалт, Dry-Run горим, Зөвшөөрлийн карт, бүтэцлэгдсэн Журнал, глобал `Ctrl+Alt+Pause` яаралтай зогсоолт.
-- **Аюулгүй нууцлал:** Windows DPAPI (`CryptProtectData`) шифрлэгдсэн API түлхүүрийн сан ба `speaker.json`, ганц хувь ажиллах хамгаалалт (Named Mutex).
+**Монгол хэл дээрх офлайн тэргүүн дуут удирдлага, хос тархит ярианы туслах ба ухаалаг Windows десктоп агент** — **RAINY STUDIO**-ийн бүтээл.
 
-## Холбоо барих
+Интернет, API түлхүүр, гаднын сервер шаардахгүйгээр **суулгасан даруйдаа монголоор сонсож, монголоор ярьж, компьютер дээрх үйлдлүүдийг гүйцэтгэнэ**. Хүсвэл **Cloud AI API** эсвэл **Офлайн Ollama** холбоод чөлөөт монгол ярилцлага хийж, **Telegram Ботоор** гар утаснаасаа алсаас удирдах боломжтой.
 
-- **Брэнд:** RAINY STUDIO
-- **Имэйл:** business@rainy.studio
-- **Утас:** 90220101
+---
 
-Дэлгэрэнгүй архитектурыг [ARCHITECTURE.md](./ARCHITECTURE.md)-ээс уншина уу.
+## Гол боломжууд (`v2.2.1`)
+
+| Чиглэл | Тайлбар |
+| :--- | :--- |
+| **Офлайн монгол яриа таних (STT)** | Суулгагчид бэлэн багтсан монгол хэл дээр тусгайлан сургасан Whisper загвар (**`Blgn94/whisper-small-mn-v3`**, GGML Q5_0, ~167 MB). Windows UTF-8 `-otxt` гаралт, WASAPI **400 мс pre-roll** буфер, 48 kHz → 16 kHz anti-aliased хөрвүүлэлт, DC-offset арилгах ба дууны түвшин автоматаар тэгшитгэх (`normalize_speech_pcm`) системтэй. |
+| **RAINY Хоолой (Офлайн монгол TTS)** | **100% офлайн ONNX монгол дуут хөдөлгүүр** — нийт **6 монгол хоолой** (3 эмэгтэй, 3 эрэгтэй). Шуурхай хоолой (`RAINY Хоолой 1`, ~135 мс) суулгагчтай хамт бэлэн орсон бөгөөд Тохиргооноос үлдсэн бүх 6 хоолойг 1 товшилтоор татаж сонгоно. Нөөцөөр Edge Neural болон Windows SAPI5 дэмжинэ. |
+| **Тархигүйгээр офлайн компьютер удирдлага** | Ямар ч API түлхүүр эсвэл интернетгүйгээр шууд ажиллана (<10 мс): Тооны машин нээгээд бодох (тоо болон ярианы монгол тоо, жнь: *«хорин тав дээр далан тавыг нэм»*), Тэмдэглэл нээгээд бичих/хадгалах, Google/YouTube хайлт, апп нээх, дуу чангалах/багасгах, цонх зүүн/баруун наах, **олон алхамт командууд** (`... нээгээд ...`, `... тэгээд ...`), Файл шүүлтүүр ба Excel нэгтгэл, **«Миний хоолой»** (Windows DPAPI шифрлэлттэй). |
+| **RAINY Ярилцах горим (Dual-Brain Voice Chat)** | Үндсэн картын **«Ярилцах»** горимоор чөлөөт монгол харилцан яриа хийнэ. **Cloud AI API** (OpenAI, Groq, Gemini, Custom — түлхүүрийг Windows DPAPI-аар шифрлэж хадгална) болон **Офлайн Ollama** (`http://127.0.0.1:11434`, суусан загваруудыг автоматаар илрүүлнэ) хоёуланг нь дэмжинэ. Чиглүүлэлтийн горимууд: `Auto`, `CloudOnly`, `OllamaOnly`. |
+| **Telegram Бот алсын удирдлага** | Тохиргоонд `@BotFather` токеноо DPAPI нууцлалтай хадгалаад идэвхжүүлэхэд гар утаснаасаа `/start` илгээж автоматаар эзэмшигчээр холбогдоно. Текст мессежээрээ компьютер дээрээ шууд команд гүйцэтгэж, хариу авна. |
+| **RAINY STUDIO дизайн** | **3 цонхны горим:** Frameless frosted-glass үндсэн карт (`380×420`), жижигрүүлсэн доод хар `#111827` capsule pill (`320×60`), болон Тохиргоо/Хэрэгслийн цонх (`960×640`). |
+| **Аюулгүй байдал ба Нууцлал** | Windows DPAPI (`CryptProtectData`) шифрлэгдсэн нууцлалын сан, алхмын хязгаар, давталтын хамгаалалт, Dry-Run горим, эрсдэлтэй үйлдлийн зөвшөөрлийн карт, глобал `Ctrl+Alt+Pause` яаралтай зогсоолт, ганц хувь ажиллах хамгаалалт (Named Mutex). |
+
+---
+
+## Офлайн монгол ярианы хөдөлгүүр (STT & TTS)
+
+### 1. Офлайн Whisper STT (`rainydive-speech.exe`)
+- Windows суулгагч (`.exe` / `.msi`) нь албан ёсны **`ggml-org/whisper.cpp` `b5907`** хувилбарын `whisper-cli.exe`-г `rainydive-speech.exe` нэрээр, шаардлагатай DLL сангууд болон монгол хэл дээр сургасан **`ggml-whisper-small-mn-q5_0.bin`** (`Blgn94/whisper-small-mn-v3`, Q5_0, ~167 MB) загварын хамт бэлэн багцална.
+- **Шууд сонсох горим:** «Сонсох» товч дарсан даруйд бүх монгол яриаг танина (`wake_word_enabled` анхдагчаар `false`, хуучин `v2.0`/`v2.1`/`v2.2.0` суулгалтаас шинэчлэхэд автоматаар шилжинэ). Хүсвэл Тохиргооноос «Рэйни» сэрээх үгийн горимыг асааж болно.
+- Хөдөлгүүрийг дараах дарааллаар илрүүлнэ: `RAINYDIVE_SPEECH_BIN` → аппын хажууд → `bin/` → `%LOCALAPPDATA%\RainyStudio\Rainydive\bin\` → `PATH`.
+
+### 2. RAINY Хоолой (Офлайн ONNX TTS)
+- `ort` (`load-dynamic`, `onnxruntime.dll` v1.22.0) дээр суурилсан 100% офлайн монгол дуут нийлэгжүүлэлт.
+- **6 монгол хоолой:** `RAINY Хоолой 1 (Шуурхай · Эмэгтэй)` … `RAINY Хоолой 6 (Эрэгтэй)`.
+- Суулгагчид `RAINY Хоолой 1` шууд багтсан; Тохиргоо → **RAINY Хоолой** хэсгээс бүх 6 хоолойг нэг товшилтоор татаж ашиглана.
+
+---
+
+## Архитектур ба Хөгжүүлэлт
+
+Төслийн бүтэц (дэлгэрэнгүйг [ARCHITECTURE.md](./ARCHITECTURE.md)-ээс үзнэ үү):
+
+```text
+Rainydive/
+├── crates/
+│   ├── rainydive-core/      # Монгол intent parser, Whisper STT, Dual-Brain Chat, Telegram, DPAPI/PersonalStore, Excel/Files
+│   └── rainydive-windows/   # WASAPI микрофон (VAD + 400ms pre-roll + gain), RAINY Хоолой ONNX TTS, UIA, VK Calculator, Window snap
+├── src-tauri/               # Tauri v2 backend, IPC командууд, hybrid voice/chat pipeline, tray & shortcuts
+├── src/                     # React 19 + TypeScript + Tailwind CSS (Үндсэн карт, Капсул, Тохиргоо & Хэрэгсэл)
+├── scripts/                 # build-mongolian-whisper-ggml.py (zero-PyTorch GGML хөрвүүлэгч), sidecar & ONNX татагч
+└── .github/workflows/       # v2-release.yml — Windows .exe (NSIS) & .msi (WiX) автомат бүтээлт
+```
+
+### Локал шалгалт ба тестүүд
+
+```bash
+# Фронтенд төрөл шалгах ба build хийх
+npm ci
+npm run typecheck && npm run build
+
+# Бүх Rust crate-уудын тест ба clippy шалгалт
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+---
 
 ## Windows суулгагч (.exe / .msi) бүтээх ба Release гаргах
 
-RAINY STUDIO брэндтэй `icon.ico` болон PNG дүрсүүдийг `src-tauri/build.rs` нь build бүрийн өмнө автоматаар үүсгэдэг тул гараар бэлдэх шаардлагагүй.
+RAINY STUDIO брэндтэй `icon.ico` болон PNG дүрсүүдийг `src-tauri/build.rs` нь build бүрийн өмнө автоматаар үүсгэнэ.
 
-**Локал Windows компьютер дээр:**
+### Локал Windows компьютер дээр
 
 ```powershell
 npm ci
@@ -30,16 +80,21 @@ npm run build
 npx @tauri-apps/cli@latest build --bundles nsis,msi
 ```
 
-Суулгагчид `target/release/bundle/nsis/*.exe` (NSIS, зөвхөн тухайн хэрэглэгчид суулгана) болон `target/release/bundle/msi/*.msi` (WiX) хавтсанд үүснэ.
+Суулгагчид `target/release/bundle/nsis/*.exe` (NSIS) болон `target/release/bundle/msi/*.msi` (WiX) хавтсанд үүснэ.
 
-**GitHub Actions-аар Release гаргах:**
+### GitHub Actions-аар автомат бүтээх (`.github/workflows/v2-release.yml`)
 
-- Tag үүсгэж push хийх: `git tag v2.0.0 && git push origin v2.0.0` — `v2-release` workflow нь Windows `.exe` болон `.msi` суулгагчийг бүтээж, `SHA256SUMS.txt`-ийн хамт GitHub Release-д нийтэлнэ.
-- Эсвэл GitHub → Actions → **Rainydive v2 Windows Release** → **Run workflow** (`workflow_dispatch`) сонгоход суулгагчид Release үүсгэлгүйгээр workflow artifact болж хадгалагдана.
+- **Workflow Dispatch:** GitHub → **Actions** → **Rainydive v2 Windows Release** → **Run workflow** (`release_tag`, жнь: `v2.2.1`) сонгоход:
+  1. `whisper.cpp b5907` Windows sidecar + `onnxruntime.dll` + `RAINY Хоолой` загваруудыг татаж шалгана.
+  2. `Blgn94/whisper-small-mn-v3` загварыг `scripts/build-mongolian-whisper-ggml.py`-ээр GGML Q5_0 болгон хөрвүүлж багцална.
+  3. Windows `.exe` (NSIS), `.msi` (WiX) суулгагчид болон `SHA256SUMS.txt` файлыг бүтээж artifact болгон хадгална.
+- **Tag Release:** `git tag v2.2.1 && git push origin v2.2.1` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
 
-## Офлайн Whisper хөдөлгүүр (whisper.cpp sidecar)
+---
 
-- Windows суулгагч (.exe / .msi) нь албан ёсны **ggml-org/whisper.cpp `b5907`** хувилбарын `whisper-cli.exe`-г `rainydive-speech.exe` нэрээр, шаардлагатай `whisper.dll`, `ggml.dll`, `ggml-base.dll`, `ggml-cpu-*.dll` сангуудын хамт аппын хажуугийн `bin/` хавтаст дагалдуулна. Release workflow нь `scripts/fetch-whisper-sidecar.ps1`-ээр татаж SHA-256-г шалгаад `src-tauri/tauri.release.conf.json` тохиргоогоор багцална.
-- Хөдөлгүүрийг дараах дарааллаар хайна: `RAINYDIVE_SPEECH_BIN` → аппын хажууд → `bin/` → `%LOCALAPPDATA%\RainyStudio\Rainydive\bin\` → PATH. Linux/macOS хөгжүүлэлтэд `scripts/fetch-whisper-sidecar.sh` ашиглана.
-- Монгол GGML загварууд (Hugging Face `ggerganov/whisper.cpp`, SHA-256 шалгалттай): **`ggml-small.bin`** (~488 MB, зөвлөмж) ба **`ggml-tiny.bin`** (~78 MB, хурдан). Тусгайлан монголоор сургасан `rainy-mn.bin`-ийг models хавтаст гараар хуулж болно.
-- Танихдаа `rainydive-speech -m <загвар> -f <wav> -l mn --no-timestamps` гэж дуудаж, гаралтын хугацааны тэмдэглэгээ болон `[BLANK_AUDIO]` зэрэг хоосон тэмдэглэгээг цэвэрлэнэ. Тохиргооны **Whisper хөдөлгүүр → Шалгах** товчоор төлөвийг шалгана.
+## Лиценз ба Холбоо барих
+
+- **Лиценз:** [Apache License 2.0](./LICENSE) — Copyright © 2026 **RAINY STUDIO**
+- **Брэнд:** RAINY STUDIO
+- **Имэйл:** business@rainy.studio
+- **Утас:** 90220101
