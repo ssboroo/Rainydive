@@ -93,7 +93,7 @@ pub fn resolve_desktop(raw: &str, phrases: &[CustomPhrase]) -> Option<String> {
         return Some(raw.trim().to_owned());
     }
     let base = [" өгөөч", " өг"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(text);
-    let target = [" нээ ээ", " нээ", " нэ", " нээгээч", " нээж", " нээгээд", " нээч",
+    let target = [" нээ ээ", " нээ", " нэ", " нээгээч", " нээж", " нээгээд", " нээч", " нээгээрэй", " нээгээдэх", " асаач", " нээгээд өгөөч",
         " ажиллуул", " асаа", " nee", " ne", " open"]
         .iter().find_map(|s| base.strip_suffix(s));
     if let Some(app) = target {

@@ -372,6 +372,10 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         return Intent::WebSearch { engine, query, url };
     }
 
+    if let Some(request) = crate::documents::request(&cleaned) {
+        return request;
+    }
+
     // Everyday 1: Current local time & date (100% offline, before is_question)
     if is_time_date_query(&cleaned) {
         return Intent::CheckTimeDate;
@@ -1650,7 +1654,9 @@ pub fn desktop_command(raw: &str, phrases: &[CustomPhrase]) -> bool {
             _ => {}
         }
 
-        if crate::simple::lookup(text).is_some() { return true; }
+        if crate::simple::lookup(text).is_some() || crate::documents::request(text).is_some() {
+            return true;
+        }
         if matches!(text, "шинэ таб" | "дараагийн таб" | "өмнөх таб" | "шинэ файл"
             | "бүтэн дэлгэц" | "скриншот" | "дэлгэцийн зураг" | "дараагийн дуу" | "өмнөх дуу"
             | "пауз" | "дуугүй" | "new tab" | "next tab" | "previous tab" | "select all"

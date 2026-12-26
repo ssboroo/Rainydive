@@ -1,3 +1,4 @@
+pub mod documents;
 pub mod simple;
 pub mod samples;
 pub mod agent;

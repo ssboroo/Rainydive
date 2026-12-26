@@ -118,7 +118,11 @@ export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) 
         <h2 className="text-sm font-semibold">Энгийн командууд</h2>
         <p className="text-xs text-gray-600">Командаа хэлэх эсвэл товчийг дарж ажиллуулна уу.</p>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          {["Тооны машин нээ", "Тэмдэглэл нээ", "Зургийн самбар нээ", "Файл хөтөч нээ",
+          {["Word нээ", "Excel нээ", "PowerPoint нээ", "YouTube нээ",
+            "Chrome нээ", "Gmail нээ", "Google нээ", "Facebook нээ",
+            "Баримт хай", "PDF файл хай", "Word файл хай", "Excel файл хай",
+            "Зураг хай", "Татсан хавтас нээ", "Баримтын хавтас нээ", "Ширээний хавтас нээ",
+            "Тооны машин нээ", "Тэмдэглэл нээ", "Зургийн самбар нээ", "Файл хөтөч нээ",
             "Таск менежер нээ", "Дуу чангал", "Дуу багасга", "Дуу хаах горим соль"].map(label => (
             <button key={label} type="button" disabled={running}
               className="rounded-xl bg-blue-50 text-blue-800 hover:bg-blue-100 px-2 py-3 text-xs"

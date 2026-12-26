@@ -192,10 +192,10 @@ pub fn open_url(url: &str, dry_run: bool, token: &CancelToken) -> Result<Control
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map_err(|e| ControlError::LaunchFailed(e.to_string()))?;
+        if !["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s)) {
+            return Err(ControlError::LaunchFailed("Хаягийн төрөл буруу.".into()));
+        }
+        launch_shell_target(url).map_err(|e| ControlError::LaunchFailed(e.to_string()))?;
     }
     Ok(ControlOutcome {
         action: "open_url".into(),
@@ -677,7 +677,7 @@ pub fn launch_catalog_app(
     }
     if app.macos_only_note {
         if let Some(url) = app.web_url {
-            let _ = open_url(url, false, token);
+            open_url(url, false, token)?;
             return Ok(ControlOutcome {
                 action: "control".into(),
                 dry_run: false,
@@ -745,7 +745,7 @@ pub fn launch_catalog_app(
         }
         // Stage 5b: Web fallback URL
         if let Some(url) = app.web_url {
-            let _ = open_url(url, false, token);
+            open_url(url, false, token)?;
             return Ok(ControlOutcome {
                 action: "control".into(),
                 dry_run: false,
@@ -1053,13 +1053,31 @@ fn send_key_combo(modifiers: &[u16], key_vk: u16) -> Result<(), ControlError> {
 
 #[cfg(windows)]
 fn launch_shell_target(target: &str) -> Result<(), std::io::Error> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd")
-        .args(["/C", "start", "", target])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(hwnd: isize, operation: *const u16, file: *const u16,
+            parameters: *const u16, dir: *const u16, show: i32) -> isize;
+    }
+    if target.chars().any(char::is_control) {
+        return Err(std::io::Error::other("Хаяг буруу байна."));
+    }
+    let file: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    let null = std::ptr::null();
+    // A single UTF-16 shell target, never a command interpreter string.
+    let status = unsafe { ShellExecuteW(0, null, file.as_ptr(), null, null, 1) };
+    if status <= 32 { return Err(std::io::Error::from_raw_os_error(status as i32)); }
+    Ok(())
+}
+
+pub fn show_documents(target: &str, dry: bool, token: &CancelToken) -> Result<(), String> {
+    if token.is_cancelled() { return Err(VOLUME_CANCELLED_MN.into()); }
+    if dry { return Ok(()); }
+    if !(target.starts_with("search-ms:") || std::path::Path::new(target).is_dir()) {
+        return Err("Хавтас олдсонгүй.".into());
+    }
+    #[cfg(windows)]
+    launch_shell_target(target).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1232,4 +1250,3 @@ mod universal_control_tests {
         assert!(matches!(execute_hotkey_action(HotkeyAction::Copy, false, &token), Err(ControlError::Cancelled)));
     }
 }
-

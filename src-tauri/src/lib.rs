@@ -299,10 +299,10 @@ fn execute_command(
                 if let Some(app) = find_catalog_app_by_id(app_id) {
                     match launch_catalog_app(app, dry_run, &token) {
                         Ok(o) => result.message_mn = o.detail_mn,
-                        Err(e) => result.message_mn = e.to_string(),
+                        Err(e) => action_error = Some(e.to_string()),
                     }
                 } else {
-                    result.message_mn = format!("«{}» программ жагсаалтаас олдсонгүй.", name);
+                    action_error = Some(format!("«{}» программ жагсаалтаас олдсонгүй.", name));
                 }
             }
             Intent::OpenDynamicApp { query } => {
@@ -384,7 +384,34 @@ fn execute_command(
                             format!("{} нээлээ.", label)
                         };
                     }
-                    Err(e) => result.message_mn = e.to_string(),
+                    Err(e) => action_error = Some(e.to_string()),
+                }
+            }
+            Intent::ListFiles { category, .. } => {
+                let home = resolve_user_home();
+                let uri = rainydive_core::documents::search_uri(command, category, &home.to_string_lossy());
+                match rainydive_windows::control::show_documents(&uri, dry_run, &token) {
+                    Ok(()) if dry_run => result.message_mn = "Файлын хайлт нээх байсан.".into(),
+                    Ok(()) => result.message_mn = "Файл хөтөч дээр хайлт эхэллээ.".into(),
+                    Err(e) => action_error = Some(e),
+                }
+            }
+            Intent::OpenFolder { folder } => {
+                let dirs = resolve_user_folders();
+                let path = match folder.as_str() {
+                    "downloads" => Some(dirs.downloads),
+                    "documents" => Some(dirs.documents),
+                    "desktop" => Some(dirs.desktop),
+                    _ => None,
+                };
+                if let Some(path) = path {
+                    match rainydive_windows::control::show_documents(&path, dry_run, &token) {
+                        Ok(()) if dry_run => result.message_mn = "Хавтас нээх байсан.".into(),
+                        Ok(()) => result.message_mn = "Хавтас нээх хүсэлт илгээлээ.".into(),
+                        Err(e) => action_error = Some(e),
+                    }
+                } else {
+                    action_error = Some("Хавтасны нэрийг тодруулна уу.".into());
                 }
             }
             Intent::CheckWeather { city } => {
@@ -654,7 +681,8 @@ fn execute_command(
         }
     }
 
-    if matches!(result.intent, Intent::OpenApp { .. } | Intent::Volume { .. }) {
+    if matches!(result.intent, Intent::OpenApp { .. } | Intent::Volume { .. } | Intent::OpenCatalogApp { .. }
+        | Intent::OpenUrl { .. } | Intent::ListFiles { .. } | Intent::OpenFolder { .. }) {
         state.engine.lock().unwrap().record_desktop_result(&mut result, action_error);
     }
     emit_journal(app, &result.journal_entry);
