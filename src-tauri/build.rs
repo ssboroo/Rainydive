@@ -108,15 +108,48 @@ fn make_rainy_png(size: u32) -> Vec<u8> {
     png
 }
 
+fn encode_ico(frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // type: icon
+    out.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * frames.len() as u32;
+    for (size, png) in frames {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        out.push(dim);
+        out.push(dim);
+        out.push(0); // palette
+        out.push(0); // reserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bpp
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for (_, png) in frames {
+        out.extend_from_slice(png);
+    }
+    out
+}
+
 fn ensure_icons() {
     let dir = Path::new("icons");
-    let _ = fs::create_dir_all(dir);
-    let targets = [("32x32.png", 32), ("128x128.png", 128), ("icon.png", 128)];
-    for (name, size) in targets {
-        let p = dir.join(name);
-        if !p.exists() {
-            let _ = fs::write(&p, make_rainy_png(size));
+    fs::create_dir_all(dir).expect("failed to create src-tauri/icons");
+    for (name, size) in [("32x32.png", 32), ("128x128.png", 128), ("icon.png", 128)] {
+        let path = dir.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if !path.exists() {
+            fs::write(&path, make_rainy_png(size))
+                .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
         }
+    }
+
+    // tauri-build embeds the ICO in the Windows executable, even during cargo test.
+    let ico = dir.join("icon.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    if !ico.exists() {
+        let frames = [16, 32, 48, 128, 256].map(|size| (size, make_rainy_png(size)));
+        fs::write(ico, encode_ico(&frames)).expect("failed to write icons/icon.ico");
     }
 }
 
