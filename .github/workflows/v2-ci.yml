@@ -43,6 +43,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check offline packaging inputs without downloading models
+        shell: pwsh
+        run: |
+          $null = [scriptblock]::Create((Get-Content -Raw -ErrorAction Stop scripts/fetch-whisper-sidecar.ps1))
+          $config = Get-Content -Raw -ErrorAction Stop src-tauri/tauri.release.conf.json | ConvertFrom-Json
+          foreach ($dir in @("bin", "models", "tts")) {
+            if ($config.bundle.resources."sidecar-bundle/$dir/*" -ne "$dir/") {
+              throw "Missing installer resources for $dir"
+            }
+          }
+          python -m py_compile scripts/build-mongolian-whisper-ggml.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
