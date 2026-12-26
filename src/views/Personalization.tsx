@@ -23,6 +23,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   onDeletePhrase,
   onSaveSettings,
 }) => {
+  const [wake, setWake] = useState(settings.wake_word || "Рэйни");
   const [draft, setDraft] = useState("");
   const [correction, setCorrection] = useState("");
   const [notice, setNotice] = useState("");
@@ -284,6 +285,21 @@ export const Personalization: React.FC<PersonalizationProps> = ({
           </div>
 
           <div className="studio-surface rounded-2xl p-5 space-y-2.5">
+            <label className="block text-xs font-medium">
+              Дуудах нэр
+              <input value={wake} maxLength={32} onChange={(e) => setWake(e.target.value)}
+                className="w-full bg-white rounded-lg border p-2 mt-1" />
+            </label>
+            <button type="button" className="text-blue-700 text-xs" disabled={!wake.trim()}
+              onClick={() => void onSaveSettings({ ...settings, wake_word: wake.trim(), wake_word_enabled: true })}>
+              Нэрийг хадгалж, нэрээр дуудах горимыг асаах
+            </button>
+            {settings.wake_word_enabled && (
+              <button type="button" className="block text-xs"
+                onClick={() => void onSaveSettings({ ...settings, wake_word_enabled: false })}>
+                «{settings.wake_word}» гэж дуудах шаардлагыг цуцлах
+              </button>
+            )}
             <h3 className="text-sm font-semibold text-[#111827]">Офлайн ярианы хөдөлгүүр</h3>
             <button
               type="button"
@@ -299,9 +315,9 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                   : "bg-[#F5F7FA]/80 border-[#111827]/[0.06] hover:border-[#111827]/15"
               }`}
             >
-              <div className="text-xs font-semibold text-[#111827]">Whisper Large-v3 Turbo MN (Үндсэн · Зөвлөмж)</div>
+              <div className="text-xs font-semibold text-[#111827]">Whisper MN (Үндсэн)</div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Монгол кирилл яриа болон командыг хамгийн өндөр нарийвчлалтай танина.
+                Суулгасан Whisper загвараар монгол яриаг текст болгоно.
               </div>
             </button>
 

@@ -831,7 +831,7 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     if state.voice_epoch.load(Ordering::SeqCst) != epoch || !*state.listening.lock().unwrap() {
         return;
     }
-    let gated = OfflineSpeechRunner::gate_transcript(&raw_text, settings.wake_word_enabled);
+    let gated = OfflineSpeechRunner::gate_with_name(&raw_text, settings.wake_word_enabled, &settings.wake_word);
     let _ = app.emit(
         "rainydive://transcript",
         VoiceTranscriptEvent {
@@ -844,7 +844,7 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
 
     let Some(command) = gated.command_text.filter(|c| !c.trim().is_empty()) else {
         if settings.wake_word_enabled && !gated.wake_word_matched && !raw_text.is_empty() {
-            set_audio_status(app, state, "«Рэйни» гэж дуудаад командаа хэлнэ үү.");
+            set_audio_status(app, state, &format!("«{}» гэж дуудаад командаа хэлнэ үү.", settings.wake_word));
         }
         finish_voice_turn(app, state);
         return;

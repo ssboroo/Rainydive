@@ -729,6 +729,13 @@ const NOISE_MARKERS: &[&str] = &[
     "[дуу чимээ]",
     "(дуу чимээ)",
     "[чимээ]",
+    "[шуугиан]",
+    "[хөгжим]",
+    "(хөгжим)",
+    "[чимээгүй]",
+    "(чимээгүй)",
+    "[алга ташилт]",
+    "[инээд]",
     "[inaudible]",
     "(inaudible)",
     "[somber]",
@@ -739,7 +746,7 @@ const NOISE_MARKERS: &[&str] = &[
 /// silence markers, collapse whitespace and trim. Mongolian Cyrillic is preserved.
 pub fn clean_whisper_output(raw: &str) -> String {
     let mut pieces: Vec<String> = Vec::new();
-    for line in raw.lines() {
+    for line in raw.trim_start_matches('\u{feff}').lines() {
         let mut line = line.trim().to_string();
         // Drop whisper.cpp log lines that occasionally leak to stdout.
         if line.starts_with("whisper_") || line.starts_with("ggml_") || line.starts_with("main:") {
@@ -762,7 +769,12 @@ pub fn clean_whisper_output(raw: &str) -> String {
             pieces.push(collapsed);
         }
     }
-    pieces.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+    let output = pieces.join(" ");
+    // A verbatim echo of the vocabulary prompt is not a user command.
+    if output.trim_end_matches(['.', '!', '?']).eq_ignore_ascii_case(MONGOLIAN_WHISPER_PROMPT) {
+        return String::new();
+    }
+    output
 }
 
 fn remove_ci(text: &str, marker_lower: &str) -> String {
@@ -910,6 +922,23 @@ impl OfflineSpeechRunner {
 
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
+    }
+
+    pub fn gate_with_name(raw: &str, required: bool, name: &str) -> SpeechTranscript {
+        let name = crate::intent::normalize_mn(name);
+        if !required || name.is_empty() || name == "рэйни" || name == "rainy" {
+            return Self::gate_transcript(raw, required);
+        }
+        let normalized = crate::intent::normalize_mn(raw);
+        let boundary = [',', '.', '!', '?', ':', ' ', '—', '-'];
+        let rest = normalized.strip_prefix(&name)
+            .filter(|s| s.is_empty() || s.starts_with(boundary))
+            .map(|s| s.trim_start_matches(boundary));
+        SpeechTranscript {
+            raw_text: raw.trim().to_owned(),
+            wake_word_matched: rest.is_some(),
+            command_text: rest.filter(|s| !s.is_empty()).map(str::to_owned),
+        }
     }
 
     /// Apply local wake-word filtering BEFORE any command execution or cloud escalation.
@@ -1389,3 +1418,13 @@ mod tests {
     }
 }
 
+#[test]
+fn custom_wake_name_checks_word_boundaries() {
+    let gate = |text| OfflineSpeechRunner::gate_with_name(text, true, "Бороо");
+    assert_eq!(gate("Бороо, тооны машин нээ").command_text.as_deref(), Some("тооны машин нээ"));
+    assert!(gate("Бороотой өдөр").command_text.is_none());
+    assert!(gate("Рэйни, нээ").command_text.is_none());
+    assert!(gate("Бороо!").command_text.is_none());
+    assert_eq!(clean_whisper_output("[Хөгжим] Сайн уу [шуугиан]"), "Сайн уу");
+    assert!(clean_whisper_output(MONGOLIAN_WHISPER_PROMPT).is_empty());
+}
