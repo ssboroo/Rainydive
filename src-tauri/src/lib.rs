@@ -1,3 +1,4 @@
+mod office;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -82,6 +83,7 @@ pub struct SharedState {
     pub capture: Mutex<Option<AudioCaptureHandle>>,
     pub tts: TtsSpeaker,
     voice_epoch: AtomicUsize,
+    office: Mutex<office::Session>,
     calibrating: AtomicBool,
     pub telegram_status: Mutex<TelegramStatus>,
     pub telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
@@ -138,6 +140,7 @@ impl SharedState {
             capture: Mutex::new(None),
             tts,
             voice_epoch: AtomicUsize::new(0),
+            office: Mutex::default(),
             calibrating: AtomicBool::new(false),
             telegram_status: Mutex::new(initial_tg),
             telegram_stop: Mutex::new(None),
@@ -258,12 +261,14 @@ fn get_app_state(state: State<'_, Arc<SharedState>>) -> AppStateSnapshot {
 }
 
 #[tauri::command]
-fn run_command(
+async fn run_command(
     command: String,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<RouteResult, String> {
-    execute_command(&command, &app, &state)
+    let shared = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || execute_command(&command, &app, &shared))
+        .await.map_err(|e| e.to_string())?
 }
 
 /// Shared intent/agent command handler used by typed commands and the live voice loop.
@@ -388,6 +393,15 @@ fn execute_command(
                     }
                     Err(e) => action_error = Some(e.to_string()),
                 }
+            }
+            Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext => {
+                if dry_run { result.message_mn = "Туршилтын горимд баримтад хүрсэнгүй.".into(); }
+                else if let Ok(mut session) = state.office.try_lock() {
+                    match session.run(&result.intent,&token) {
+                        Ok(msg) => result.message_mn=msg,
+                        Err(msg) => action_error=Some(msg),
+                    }
+                } else { action_error=Some("Өмнөх үйлдэл үргэлжилж байна.".into()); }
             }
             Intent::ListFiles { category, .. } => {
                 let home = resolve_user_home();
@@ -681,9 +695,14 @@ fn execute_command(
             }
             _ => {}
         }
-    }
 
-    if matches!(result.intent, Intent::OpenApp { .. } | Intent::Volume { .. } | Intent::OpenCatalogApp { .. }
+        if !dry_run && action_error.is_none() && !token.is_cancelled() {
+            if let Intent::OpenCatalogApp { app_id, .. } = &result.intent {
+                state.office.lock().unwrap().start(app_id);
+            }
+        }
+    }
+    if matches!(result.intent, Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext | Intent::OpenApp { .. } | Intent::Volume { .. } | Intent::OpenCatalogApp { .. }
         | Intent::OpenUrl { .. } | Intent::ListFiles { .. } | Intent::OpenFolder { .. }) {
         state.engine.lock().unwrap().record_desktop_result(&mut result, action_error);
     }
@@ -714,6 +733,7 @@ fn cancel_action(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalE
 
 #[tauri::command]
 fn trigger_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalEntry {
+    if let Ok(mut office) = state.office.try_lock() { *office=office::Session::default(); }
     state.voice_epoch.fetch_add(1, Ordering::SeqCst);
     *state.capture.lock().unwrap() = None;
     *state.listening.lock().unwrap() = false;

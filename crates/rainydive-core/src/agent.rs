@@ -171,6 +171,7 @@ pub fn classify_risk(intent: &Intent) -> RiskLevel {
         Intent::AgentPlan { .. } => RiskLevel::NeedsApproval,
         Intent::MergeExcel { .. } => RiskLevel::Safe,
         Intent::InspectExcel { .. }
+        | Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext
         | Intent::ListFiles { .. }
         | Intent::OpenFolder { .. }
         | Intent::OpenApp { .. }
@@ -586,6 +587,8 @@ pub fn describe_intent_mn(intent: &Intent) -> String {
     match intent {
         Intent::MergeExcel { .. } => "Excel файлуудыг нэгтгэх".into(),
         Intent::InspectExcel { path } => format!("Excel файл шалгах ({})", path),
+        Intent::OfficeOpen { .. } | Intent::OfficePick { .. } => "Баримт нээх".into(),
+        Intent::OfficeFind { .. } | Intent::OfficeNext => "Баримт дотор хайх".into(),
         Intent::ListFiles { category, .. } => format!("{} жагсаах", category.label_mn()),
         Intent::OpenFolder { folder } => format!("Хавтас нээх ({})", folder),
         Intent::OpenApp { app } => format!("{} нээх", app.display_mn()),

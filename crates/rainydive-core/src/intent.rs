@@ -148,6 +148,7 @@ pub enum ScrollDirection {
 pub enum Intent {
     MergeExcel { folder: Option<String> },
     InspectExcel { path: String },
+    OfficeOpen { name: String }, OfficeFind { term: String }, OfficePick { index: usize }, OfficeNext,
     ListFiles { category: FileCategory, folder: Option<String> },
     OpenFolder { folder: String },
     OpenApp { app: AppTarget },
@@ -367,6 +368,7 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         return Intent::OpenApp { app: AppTarget::Calculator };
     }
 
+    if let Some(turn) = crate::follow::parse(&cleaned) { return turn; }
     // Web search: "Google дээр ... хай", "YouTube дээр ... хай", "Хөтөч нээгээд ... хай"
     if let Some((engine, query, url)) = parse_web_search(&cleaned) {
         return Intent::WebSearch { engine, query, url };
@@ -1641,6 +1643,7 @@ pub fn desktop_command(raw: &str, phrases: &[CustomPhrase]) -> bool {
                     && normalize_mn(&p.trigger).trim_end_matches(['.', '!', ',', '…', ' ']) == text)
                     && check(mapped_command, &[], depth + 1);
             }
+            Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext => return true,
             Intent::Dictate { .. } | Intent::OpenAndType { .. } => return true,
             Intent::VoiceGrid { cell: Some(_) } => {
                 return ["тор ", "дэлгэцийн тор ", "grid ", "нүд ", "nud "].iter()
