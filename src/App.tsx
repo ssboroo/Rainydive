@@ -187,7 +187,7 @@ export const App: React.FC = () => {
         }`}
       >
         <MinimizedPill
-          listening={state.listening || !state.emergency_stopped}
+          listening={state.listening && !state.emergency_stopped}
           bars={state.audio_level.bars}
           onExpandToCard={() => {
             setWindowMode("card");

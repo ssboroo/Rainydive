@@ -12,8 +12,8 @@ use rainydive_core::{
     detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
     authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
     AuthDecision, TelegramStatus,
-    generate_brain_reply, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
-    ChatMessage, ChatReply, CloudAiPreset, ConversationHistory,
+    generate_brain_reply_with_targets, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
+    ChatMessage, ChatReply, CloudAiPreset, CloudChatTarget, ConversationHistory,
     catalog_dtos, fetch_live_weather_mn, find_catalog_app, find_catalog_app_by_id,
     CatalogAppDto, HotkeyAction,
 };
@@ -935,24 +935,87 @@ async fn download_rainy_voices(state: State<'_, Arc<SharedState>>) -> Result<Rai
 // RAINY Dual-Brain Conversational AI (Cloud AI API + Offline Ollama)
 // ============================================================================
 
-fn resolve_ai_chat_key(state: &SharedState, preset: CloudAiPreset) -> Option<String> {
-    if let Ok(Some(k)) = state.secrets.get_secret("ai_chat_api_key") {
-        if !k.trim().is_empty() {
-            return Some(k);
-        }
-    }
-    let fallback_provider = match preset {
+fn vault_secret(state: &SharedState, provider: &str) -> Option<String> {
+    state
+        .secrets
+        .get_secret(provider)
+        .ok()
+        .flatten()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+}
+
+fn preset_vault_id(preset: CloudAiPreset) -> &'static str {
+    match preset {
         CloudAiPreset::OpenAi => "openai",
         CloudAiPreset::Groq => "groq",
         CloudAiPreset::Gemini => "gemini",
         CloudAiPreset::Custom => "openai",
-    };
-    state
-        .secrets
-        .get_secret(fallback_provider)
-        .ok()
-        .flatten()
-        .filter(|k| !k.trim().is_empty())
+    }
+}
+
+fn cloud_target_for_preset(
+    preset: CloudAiPreset,
+    api_key: String,
+    configured: &AiBrainConfig,
+) -> CloudChatTarget {
+    if preset == configured.cloud_preset {
+        CloudChatTarget {
+            preset,
+            base_url: configured.cloud_base_url.clone(),
+            model: configured.cloud_model.clone(),
+            api_key,
+        }
+    } else {
+        CloudChatTarget {
+            preset,
+            base_url: preset.default_base_url().to_string(),
+            model: preset.default_model().to_string(),
+            api_key,
+        }
+    }
+}
+
+/// Collect Cloud AI keys Auto mode can try. Prefer the dedicated chat key and
+/// the selected preset, then any other saved Groq / OpenAI / Gemini vault key.
+fn resolve_ai_chat_targets(state: &SharedState, config: &AiBrainConfig) -> Vec<CloudChatTarget> {
+    let mut targets = Vec::new();
+    if let Some(key) = vault_secret(state, "ai_chat_api_key") {
+        targets.push(cloud_target_for_preset(config.cloud_preset, key, config));
+        if config.mode != AiBrainMode::Auto {
+            return targets;
+        }
+    } else if let Some(key) = vault_secret(state, preset_vault_id(config.cloud_preset)) {
+        targets.push(cloud_target_for_preset(config.cloud_preset, key, config));
+        if config.mode != AiBrainMode::Auto {
+            return targets;
+        }
+    }
+
+    if config.mode != AiBrainMode::Auto {
+        return targets;
+    }
+
+    for preset in [CloudAiPreset::Groq, CloudAiPreset::OpenAi, CloudAiPreset::Gemini] {
+        if targets.iter().any(|t| t.preset == preset) {
+            continue;
+        }
+        if let Some(key) = vault_secret(state, preset_vault_id(preset)) {
+            if targets.iter().any(|t| t.api_key == key) {
+                continue;
+            }
+            targets.push(cloud_target_for_preset(preset, key, config));
+        }
+    }
+    targets
+}
+
+fn cli_requests_hands_free() -> bool {
+    std::env::args().any(|arg| arg == "--hands-free" || arg == "--auto-listen")
+}
+
+fn should_auto_listen(state: &SharedState) -> bool {
+    state.personal.load_settings().ai_brain.auto_listen || cli_requests_hands_free()
 }
 
 fn is_conversational_intent(intent: &Intent, raw: &str) -> bool {
@@ -992,10 +1055,10 @@ fn run_hybrid_turn(
             (res.message_mn, "RAINY Үйлдэл".to_string(), false, true)
         } else {
             let history_snapshot = state.chat_history.lock().unwrap().messages().to_vec();
-            let api_key = resolve_ai_chat_key(state, settings.ai_brain.cloud_preset);
-            let (reply, prov, fb) = generate_brain_reply(
+            let cloud_targets = resolve_ai_chat_targets(state, &settings.ai_brain);
+            let (reply, prov, fb) = generate_brain_reply_with_targets(
                 &settings.ai_brain,
-                api_key.as_deref(),
+                &cloud_targets,
                 &history_snapshot,
                 clean,
             );
@@ -1034,7 +1097,7 @@ async fn get_ai_brain_status(state: State<'_, Arc<SharedState>>) -> Result<AiBra
     tauri::async_runtime::spawn_blocking(move || {
         let settings = st.personal.load_settings();
         let cfg = settings.ai_brain;
-        let has_cloud_key = resolve_ai_chat_key(&st, cfg.cloud_preset).is_some();
+        let has_cloud_key = !resolve_ai_chat_targets(&st, &cfg).is_empty();
         let (ollama_online, ollama_models) = match list_ollama_models(&cfg.ollama_url) {
             Ok(mods) => (true, mods),
             Err(_) => (false, Vec::new()),
@@ -1114,10 +1177,13 @@ async fn save_ai_brain_config(
         st.personal
             .save_settings(&settings)
             .map_err(|e| e.to_string())?;
+        if auto_listen {
+            let _ = apply_listening(true, None, &app_clone, &st);
+        }
         emit_state(&app_clone, &st);
 
         let cfg = settings.ai_brain;
-        let has_cloud_key = resolve_ai_chat_key(&st, cfg.cloud_preset).is_some();
+        let has_cloud_key = !resolve_ai_chat_targets(&st, &cfg).is_empty();
         let (ollama_online, ollama_models) = match list_ollama_models(&cfg.ollama_url) {
             Ok(mods) => (true, mods),
             Err(_) => (false, Vec::new()),
@@ -1504,12 +1570,11 @@ fn speak_test(state: State<'_, Arc<SharedState>>) -> Result<bool, String> {
         .speak_preview("Сайн байна уу, би Рэйни байна.", &state.stop.token()))
 }
 
-#[tauri::command]
-fn toggle_listening(
+fn apply_listening(
     enabled: bool,
     device_name: Option<String>,
-    app: AppHandle,
-    state: State<'_, Arc<SharedState>>,
+    app: &AppHandle,
+    state: &Arc<SharedState>,
 ) -> AppStateSnapshot {
     if state.stop.is_stopped() && enabled {
         state.engine.lock().unwrap().reset_emergency_stop();
@@ -1519,16 +1584,21 @@ fn toggle_listening(
     }
 
     if enabled {
+        if *state.listening.lock().unwrap() && state.capture.lock().unwrap().is_some() {
+            let snap = state.snapshot();
+            emit_state(app, state);
+            return snap;
+        }
         if let Err(msg) = state.license.ensure_allowed() {
             *state.audio_status_mn.lock().unwrap() = msg;
             *state.listening.lock().unwrap() = false;
-            emit_state(&app, &state);
+            emit_state(app, state);
             return state.snapshot();
         }
         let preferred = state.selected_audio_device.lock().unwrap().clone();
         let app_for_lvl = app.clone();
-        let state_for_lvl = Arc::clone(&state);
-        let voice_tx = ensure_voice_worker(&app, &state);
+        let state_for_lvl = Arc::clone(state);
+        let voice_tx = ensure_voice_worker(app, state);
 
         match AudioCaptureHandle::start(
             preferred.as_deref(),
@@ -1549,7 +1619,7 @@ fn toggle_listening(
                     format!("Идэвхтэй: {}", handle.device_name);
                 *state.capture.lock().unwrap() = Some(handle);
                 *state.listening.lock().unwrap() = true;
-                emit_voice_state(&app, "listening");
+                emit_voice_state(app, "listening");
             }
             Err(err) => {
                 *state.audio_status_mn.lock().unwrap() = err.to_string();
@@ -1562,13 +1632,23 @@ fn toggle_listening(
         *state.listening.lock().unwrap() = false;
         *state.audio_level.lock().unwrap() = AudioLevel::default();
         *state.audio_status_mn.lock().unwrap() = "Түр зогссон".to_string();
-        emit_voice_state(&app, "idle");
+        emit_voice_state(app, "idle");
         let _ = app.emit("rainydive://audio-level", AudioLevel::default());
     }
 
     let snap = state.snapshot();
-    emit_state(&app, &state);
+    emit_state(app, state);
     snap
+}
+
+#[tauri::command]
+fn toggle_listening(
+    enabled: bool,
+    device_name: Option<String>,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> AppStateSnapshot {
+    apply_listening(enabled, device_name, &app, &state)
 }
 
 #[tauri::command]
@@ -1881,10 +1961,14 @@ fn get_settings(state: State<'_, Arc<SharedState>>) -> AppSettings {
 
 #[tauri::command]
 fn save_settings(
-    settings: AppSettings,
+    settings: serde_json::Value,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<AppSettings, String> {
+    let settings = state
+        .personal
+        .merge_settings_payload(settings)
+        .map_err(|e| e.to_string())?;
     {
         let mut engine = state.engine.lock().unwrap();
         engine.set_dry_run(settings.dry_run_default);
@@ -2368,7 +2452,19 @@ pub fn run() {
             // 3. Auto-start Telegram Bot remote control worker if enabled
             start_telegram_worker(app.handle().clone(), Arc::clone(&shared_for_setup));
 
-            // 4. Sync 3-day trial / license status with Cloudflare Worker in background
+            // 4. Hands-free / Auto listen: start the microphone when configured
+            // or when the installer launched the app with --hands-free.
+            if should_auto_listen(&shared_for_setup) {
+                let listen_app = app.handle().clone();
+                let listen_state = Arc::clone(&shared_for_setup);
+                let _ = std::thread::Builder::new()
+                    .name("rainydive-auto-listen".into())
+                    .spawn(move || {
+                        let _ = apply_listening(true, None, &listen_app, &listen_state);
+                    });
+            }
+
+            // 5. Sync 3-day trial / license status with Cloudflare Worker in background
             let lic_app = app.handle().clone();
             let lic_state = Arc::clone(&shared_for_setup);
             let _ = std::thread::Builder::new()

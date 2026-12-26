@@ -195,7 +195,15 @@ export const MainCard: React.FC<MainCardProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setChatMode((v) => !v)}
+            onClick={() => {
+              setChatMode((v) => {
+                const next = !v;
+                if (next && !state.listening && !state.emergency_stopped) {
+                  onToggleListen();
+                }
+                return next;
+              });
+            }}
             title="Монгол AI дуут ярилцах горим"
             className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11px] font-semibold border transition ${
               chatMode

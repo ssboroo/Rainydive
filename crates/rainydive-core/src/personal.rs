@@ -198,6 +198,20 @@ impl PersonalStore {
         Ok(())
     }
 
+    /// Merge a partial settings payload onto the currently saved settings.
+    /// Older UI saves omitted nested AI Brain / Telegram fields; without this,
+    /// those omitted objects deserialized as defaults and wiped Auto mode config.
+    pub fn merge_settings_payload(
+        &self,
+        incoming: serde_json::Value,
+    ) -> Result<AppSettings, PersonalError> {
+        let current = self.load_settings();
+        let mut merged = serde_json::to_value(&current)?;
+        merge_json_objects(&mut merged, incoming);
+        let settings: AppSettings = serde_json::from_value(merged)?;
+        Ok(settings)
+    }
+
     pub fn load_phrases(&self) -> Vec<CustomPhrase> {
         if let Ok(raw) = fs::read_to_string(self.phrases_path()) {
             if let Ok(list) = serde_json::from_str::<Vec<CustomPhrase>>(&raw) {
@@ -257,6 +271,23 @@ impl PersonalStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+}
+
+fn merge_json_objects(base: &mut serde_json::Value, incoming: serde_json::Value) {
+    match (base, incoming) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(incoming_map)) => {
+            for (key, value) in incoming_map {
+                if let Some(existing) = base_map.get_mut(&key) {
+                    if existing.is_object() && value.is_object() {
+                        merge_json_objects(existing, value);
+                        continue;
+                    }
+                }
+                base_map.insert(key, value);
+            }
+        }
+        (base, incoming) => *base = incoming,
     }
 }
 
@@ -323,5 +354,29 @@ mod tests {
         let disk = fs::read_to_string(dir.path().join("speaker.json")).unwrap();
         assert!(!disk.contains("fp-secret-vector"));
         assert_eq!(store.load_voice_profile().unwrap().owner_name, "Бороо");
+    }
+
+    #[test]
+    fn partial_settings_save_preserves_auto_brain_config() {
+        let dir = tempdir().unwrap();
+        let store = PersonalStore::new(dir.path());
+
+        let mut settings = store.load_settings();
+        settings.ai_brain.mode = crate::chat::AiBrainMode::Auto;
+        settings.ai_brain.ollama_model = "llama3.2:latest".into();
+        settings.ai_brain.auto_listen = true;
+        store.save_settings(&settings).unwrap();
+
+        let merged = store
+            .merge_settings_payload(serde_json::json!({
+                "mode": "cloud_agent",
+                "dry_run_default": true
+            }))
+            .unwrap();
+        assert_eq!(merged.mode, OperatingMode::CloudAgent);
+        assert!(merged.dry_run_default);
+        assert_eq!(merged.ai_brain.mode, crate::chat::AiBrainMode::Auto);
+        assert_eq!(merged.ai_brain.ollama_model, "llama3.2:latest");
+        assert!(merged.ai_brain.auto_listen);
     }
 }
