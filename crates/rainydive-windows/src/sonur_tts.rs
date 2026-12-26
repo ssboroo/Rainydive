@@ -186,7 +186,7 @@ pub fn discover_onnxruntime_lib() -> Option<PathBuf> {
 
 static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 
-fn ensure_ort_env() -> Result<&'static Environment, String> {
+pub(crate) fn ensure_ort_env() -> Result<&'static Environment, String> {
     let res = ORT_ENV.get_or_init(|| {
         let lib = discover_onnxruntime_lib()
             .ok_or_else(|| "ONNX Runtime (onnxruntime.dll) олдсонгүй".to_string())?;

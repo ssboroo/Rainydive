@@ -1,6 +1,7 @@
+mod office;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rainydive_core::{
@@ -12,8 +13,8 @@ use rainydive_core::{
     detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
     authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
     AuthDecision, TelegramStatus,
-    generate_brain_reply, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
-    ChatMessage, ChatReply, CloudAiPreset, ConversationHistory,
+    list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
+    CloudAiPreset, CloudChatTarget,
     catalog_dtos, fetch_live_weather_mn, find_catalog_app, find_catalog_app_by_id,
     CatalogAppDto, HotkeyAction,
 };
@@ -70,6 +71,8 @@ pub struct SharedState {
     pub engine: Mutex<AgentEngine>,
     pub stop: EmergencyStop,
     pub personal: PersonalStore,
+    samples: rainydive_core::samples::Bank,
+    repetitions: Mutex<rainydive_core::simple::Repetition>,
     pub secrets: SecretStore,
     pub license: LicenseManager,
     pub models: ModelManager,
@@ -79,10 +82,11 @@ pub struct SharedState {
     pub selected_audio_device: Mutex<Option<String>>,
     pub capture: Mutex<Option<AudioCaptureHandle>>,
     pub tts: TtsSpeaker,
-    pub voice_tx: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
+    voice_epoch: AtomicUsize,
+    office: Mutex<office::Session>,
+    calibrating: AtomicBool,
     pub telegram_status: Mutex<TelegramStatus>,
     pub telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
-    pub chat_history: Mutex<ConversationHistory>,
     _hotkey: Mutex<Option<HotkeyListener>>,
     _single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
@@ -123,6 +127,8 @@ impl SharedState {
         Self {
             engine: Mutex::new(engine),
             stop,
+            repetitions: Mutex::default(),
+            samples: rainydive_core::samples::Bank::new(data_dir.join("samples-v1")),
             personal,
             secrets,
             license,
@@ -133,10 +139,11 @@ impl SharedState {
             selected_audio_device: Mutex::new(None),
             capture: Mutex::new(None),
             tts,
-            voice_tx: Mutex::new(None),
+            voice_epoch: AtomicUsize::new(0),
+            office: Mutex::default(),
+            calibrating: AtomicBool::new(false),
             telegram_status: Mutex::new(initial_tg),
             telegram_stop: Mutex::new(None),
-            chat_history: Mutex::new(ConversationHistory::new()),
             _hotkey: Mutex::new(None),
             _single_instance: Mutex::new(None),
         }
@@ -187,6 +194,11 @@ fn focus_window_in_mode(app: &AppHandle, mode: &str) {
             "settings" => LogicalSize::new(960.0, 640.0),
             _ => LogicalSize::new(380.0, 420.0),
         };
+        let _ = window.set_min_size(Some(if mode == "pill" {
+            LogicalSize::new(320.0, 60.0)
+        } else {
+            LogicalSize::new(320.0, 360.0)
+        }));
         let _ = window.set_size(Size::Logical(size));
         let _ = window.unminimize();
         let _ = window.show();
@@ -195,6 +207,30 @@ fn focus_window_in_mode(app: &AppHandle, mode: &str) {
     }
 }
 
+
+#[tauri::command]
+async fn sample_bank(
+    action: String,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<(rainydive_core::samples::Info, Option<String>), String> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut exported = None;
+        match action.as_str() {
+            "info" => {}
+            "enable" => state.samples.configure(true, false)?,
+            "disable" => state.samples.configure(false, false)?,
+            "clear" => state.samples.configure(false, true)?,
+            "export" => {
+                let path = resolve_user_home().join("Downloads");
+                if !path.is_dir() { return Err("Downloads хавтас олдсонгүй.".to_owned()); }
+                exported = Some(state.samples.export(&path)?);
+            }
+            _ => return Err("Дэмжээгүй үйлдэл.".into()),
+        }
+        Ok((state.samples.info()?, exported))
+    }).await.map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 fn get_apps_catalog() -> Vec<CatalogAppDto> {
@@ -225,12 +261,14 @@ fn get_app_state(state: State<'_, Arc<SharedState>>) -> AppStateSnapshot {
 }
 
 #[tauri::command]
-fn run_command(
+async fn run_command(
     command: String,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<RouteResult, String> {
-    execute_command(&command, &app, &state)
+    let shared = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || execute_command(&command, &app, &shared))
+        .await.map_err(|e| e.to_string())?
 }
 
 /// Shared intent/agent command handler used by typed commands and the live voice loop.
@@ -242,28 +280,36 @@ fn execute_command(
     state.license.ensure_allowed()?;
     let settings = state.personal.load_settings();
     let phrases = state.personal.load_phrases();
+    let resolved = rainydive_core::intent::resolve_desktop(command, &phrases).ok_or_else(String::new)?;
+    let command = resolved.as_str();
+    if !rainydive_core::intent::desktop_command(command, &phrases) {
+        return Err(String::new());
+    }
     let mut result = {
         let mut engine = state.engine.lock().unwrap();
         engine.submit_command(command, &settings.mode, &phrases)
     };
 
-    if result.executed_offline && result.pending_approval.is_none() {
+    let mut action_error = None;
+    if result.executed_offline && result.pending_approval.is_none()
+        && result.journal_entry.outcome != "cancelled" && result.journal_entry.outcome != "clarify" {
         let token = state.stop.token();
         let dry_run = state.engine.lock().unwrap().config().dry_run;
         match &result.intent {
             Intent::OpenApp { app: target } => {
-                if let Ok(outcome) = launch_app(target, dry_run, &token) {
-                    result.message_mn = outcome.detail_mn;
+                match launch_app(target, dry_run, &token) {
+                    Ok(outcome) => result.message_mn = outcome.detail_mn,
+                    Err(e) => action_error = Some(e.to_string()),
                 }
             }
             Intent::OpenCatalogApp { app_id, name } => {
                 if let Some(app) = find_catalog_app_by_id(app_id) {
                     match launch_catalog_app(app, dry_run, &token) {
                         Ok(o) => result.message_mn = o.detail_mn,
-                        Err(e) => result.message_mn = e.to_string(),
+                        Err(e) => action_error = Some(e.to_string()),
                     }
                 } else {
-                    result.message_mn = format!("«{}» программ жагсаалтаас олдсонгүй.", name);
+                    action_error = Some(format!("«{}» программ жагсаалтаас олдсонгүй.", name));
                 }
             }
             Intent::OpenDynamicApp { query } => {
@@ -345,7 +391,43 @@ fn execute_command(
                             format!("{} нээлээ.", label)
                         };
                     }
-                    Err(e) => result.message_mn = e.to_string(),
+                    Err(e) => action_error = Some(e.to_string()),
+                }
+            }
+            Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext => {
+                if dry_run { result.message_mn = "Туршилтын горимд баримтад хүрсэнгүй.".into(); }
+                else if let Ok(mut session) = state.office.try_lock() {
+                    match session.run(&result.intent,&token) {
+                        Ok(msg) => result.message_mn=msg,
+                        Err(msg) => action_error=Some(msg),
+                    }
+                } else { action_error=Some("Өмнөх үйлдэл үргэлжилж байна.".into()); }
+            }
+            Intent::ListFiles { category, .. } => {
+                let home = resolve_user_home();
+                let uri = rainydive_core::documents::search_uri(command, category, &home.to_string_lossy());
+                match rainydive_windows::control::show_documents(&uri, dry_run, &token) {
+                    Ok(()) if dry_run => result.message_mn = "Файлын хайлт нээх байсан.".into(),
+                    Ok(()) => result.message_mn = "Файл хөтөч дээр хайлт эхэллээ.".into(),
+                    Err(e) => action_error = Some(e),
+                }
+            }
+            Intent::OpenFolder { folder } => {
+                let dirs = resolve_user_folders();
+                let path = match folder.as_str() {
+                    "downloads" => Some(dirs.downloads),
+                    "documents" => Some(dirs.documents),
+                    "desktop" => Some(dirs.desktop),
+                    _ => None,
+                };
+                if let Some(path) = path {
+                    match rainydive_windows::control::show_documents(&path, dry_run, &token) {
+                        Ok(()) if dry_run => result.message_mn = "Хавтас нээх байсан.".into(),
+                        Ok(()) => result.message_mn = "Хавтас нээх хүсэлт илгээлээ.".into(),
+                        Err(e) => action_error = Some(e),
+                    }
+                } else {
+                    action_error = Some("Хавтасны нэрийг тодруулна уу.".into());
                 }
             }
             Intent::CheckWeather { city } => {
@@ -601,7 +683,7 @@ fn execute_command(
                 };
                 match volume_with_dry_run(volume, dry_run, &token) {
                     Ok(msg) => result.message_mn = msg,
-                    Err(err) => result.message_mn = err,
+                    Err(err) => action_error = Some(err),
                 }
             }
             Intent::VoiceGrid { cell: Some(c) } => {
@@ -613,8 +695,17 @@ fn execute_command(
             }
             _ => {}
         }
-    }
 
+        if !dry_run && action_error.is_none() && !token.is_cancelled() {
+            if let Intent::OpenCatalogApp { app_id, .. } = &result.intent {
+                state.office.lock().unwrap().start(app_id,&token);
+            }
+        }
+    }
+    if matches!(result.intent, Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext | Intent::OpenApp { .. } | Intent::Volume { .. } | Intent::OpenCatalogApp { .. }
+        | Intent::OpenUrl { .. } | Intent::ListFiles { .. } | Intent::OpenFolder { .. }) {
+        state.engine.lock().unwrap().record_desktop_result(&mut result, action_error);
+    }
     emit_journal(app, &result.journal_entry);
     emit_state(app, state);
     Ok(result)
@@ -642,6 +733,8 @@ fn cancel_action(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalE
 
 #[tauri::command]
 fn trigger_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalEntry {
+    if let Ok(mut office) = state.office.try_lock() { *office=office::Session::default(); }
+    state.voice_epoch.fetch_add(1, Ordering::SeqCst);
     *state.capture.lock().unwrap() = None;
     *state.listening.lock().unwrap() = false;
     *state.audio_level.lock().unwrap() = AudioLevel::default();
@@ -667,6 +760,7 @@ fn reset_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> A
 struct VoiceTranscriptEvent {
     text: String,
     wake_matched: bool,
+    command: Option<String>,
     source: String,
 }
 
@@ -692,23 +786,22 @@ fn resolve_model_filename(models: &ModelManager, model: &OfflineSpeechModel) -> 
     models.resolve_active_model(preferred).map(|m| m.filename)
 }
 
-/// Start the background worker that turns completed VAD speech segments into commands.
-fn ensure_voice_worker(app: &AppHandle, state: &Arc<SharedState>) -> mpsc::Sender<Vec<f32>> {
-    let mut slot = state.voice_tx.lock().unwrap();
-    if let Some(tx) = slot.as_ref() {
-        return tx.clone();
-    }
-    let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let app_worker = app.clone();
-    let state_worker = Arc::clone(state);
-    let _ = std::thread::Builder::new()
-        .name("rainydive-voice".into())
-        .spawn(move || {
-            while let Ok(pcm) = rx.recv() {
-                process_speech_segment(&app_worker, &state_worker, pcm);
+// Each capture owns its sender. Closing the microphone disconnects the worker.
+// A rendezvous channel avoids replaying stale commands after long inference.
+fn voice_worker(app: &AppHandle, state: &Arc<SharedState>) -> mpsc::SyncSender<Vec<f32>> {
+    let epoch = state.voice_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(0);
+    let app = app.clone();
+    let weak = Arc::downgrade(state);
+    std::thread::spawn(move || {
+        while let Ok(pcm) = rx.recv() {
+            let Some(state) = weak.upgrade() else { break };
+            if state.voice_epoch.load(Ordering::SeqCst) != epoch {
+                break;
             }
-        });
-    *slot = Some(tx.clone());
+            process_speech_segment(&app, &state, pcm, epoch);
+        }
+    });
     tx
 }
 
@@ -718,7 +811,7 @@ fn finish_voice_turn(app: &AppHandle, state: &SharedState) {
 }
 
 /// End-to-end live voice loop for one completed 16 kHz mono speech segment.
-fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f32>) {
+fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f32>, epoch: usize) {
     if !*state.listening.lock().unwrap() || state.stop.is_stopped() || pcm.len() < 3_200 {
         return;
     }
@@ -729,6 +822,23 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     }
     emit_voice_state(app, "transcribing");
 
+    let owner_verified = match rainydive_windows::owner::accept(state.personal.root(), &pcm) {
+        Ok(None) => false,
+        Ok(Some(true)) => true,
+        Ok(Some(false)) => {
+            finish_voice_turn(app, state);
+            return;
+        }
+        Err(e) => {
+            set_audio_status(app, state, &e);
+            finish_voice_turn(app, state);
+            return;
+        }
+    };
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || state.stop.is_stopped() {
+        return;
+    }
+    let generation = state.samples.generation();
     let settings = state.personal.load_settings();
     let token = state.stop.token();
     let wav_bytes = encode_wav_16k_mono(&pcm);
@@ -825,35 +935,68 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         return;
     }
 
-    let gated = OfflineSpeechRunner::gate_transcript(&raw_text, settings.wake_word_enabled);
-    let _ = app.emit(
-        "rainydive://transcript",
-        VoiceTranscriptEvent {
-            text: raw_text.clone(),
-            wake_matched: gated.wake_word_matched,
-            source,
-        },
-    );
-
-    let Some(command) = gated.command_text.filter(|c| !c.trim().is_empty()) else {
-        if settings.wake_word_enabled && !gated.wake_word_matched && !raw_text.is_empty() {
-            set_audio_status(app, state, "«Рэйни» гэж дуудаад командаа хэлнэ үү.");
-        }
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || !*state.listening.lock().unwrap() {
+        return;
+    }
+    let gated = OfflineSpeechRunner::gate_with_name(&raw_text, settings.wake_word_enabled, &settings.wake_word);
+    let Some(command) = gated.command_text else {
         finish_voice_turn(app, state);
         return;
     };
-
+    let phrases = state.personal.load_phrases();
+    let Some(resolved) = rainydive_core::intent::resolve_desktop(&command, &phrases) else {
+        finish_voice_turn(app, state);
+        return;
+    };
+    if !rainydive_core::intent::desktop_command(&resolved, &phrases) {
+        finish_voice_turn(app, state);
+        return;
+    }
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || token.is_cancelled() {
+        return;
+    }
+    let _ = app.emit(
+        "rainydive://transcript",
+        VoiceTranscriptEvent {
+            text: if resolved != command {
+                format!("{} → {}", raw_text, resolved)
+            } else {
+                raw_text
+            },
+            wake_matched: gated.wake_word_matched,
+            command: Some(command.clone()),
+            source,
+        },
+    );
     emit_voice_state(app, "thinking");
-    match run_hybrid_turn(&command, settings.tts_enabled, app, state) {
-        Ok(chat_reply) => {
-            set_audio_status(app, state, &chat_reply.assistant_message.text);
-        }
-        Err(err) => {
-            set_audio_status(app, state, &err);
-            if settings.tts_enabled {
-                state.tts.speak("Уучлаарай, командыг гүйцэтгэж чадсангүй.", &token);
+    match execute_command(&command, app, state) {
+        Ok(result) => {
+            set_audio_status(app, state, &result.message_mn);
+            if owner_verified && result.executed_offline && result.pending_approval.is_none()
+                && result.journal_entry.outcome == "completed" && !result.journal_entry.dry_run
+                && !token.is_cancelled() && state.voice_epoch.load(Ordering::SeqCst) == epoch {
+                let learned = state.repetitions.lock().unwrap().observe(&command, &resolved, &result.intent);
+                if let Some(p) = learned {
+                    let existing = state.personal.load_phrases();
+                    if existing.len() < 256 && !existing.iter().any(|e| e.trigger == p.trigger) {
+                        let _ = state.personal.upsert_phrase(p);
+                    }
+                }
+            }
+            if result.executed_offline && result.pending_approval.is_none()
+                && result.journal_entry.outcome == "completed" && !result.journal_entry.dry_run
+                && !token.is_cancelled() && state.voice_epoch.load(Ordering::SeqCst) == epoch
+                && !gated.wake_word_matched {
+                state.samples.offer(generation, &command, &result.intent, pcm);
+            }
+            if settings.tts_enabled && !token.is_cancelled() && result.executed_offline
+                && state.voice_epoch.load(Ordering::SeqCst) == epoch {
+                emit_voice_state(app, "speaking");
+                state.tts.speak(&result.message_mn, &token);
             }
         }
+        Err(err) if !err.is_empty() => set_audio_status(app, state, &err),
+        Err(_) => {}
     }
     finish_voice_turn(app, state);
 }
@@ -935,97 +1078,87 @@ async fn download_rainy_voices(state: State<'_, Arc<SharedState>>) -> Result<Rai
 // RAINY Dual-Brain Conversational AI (Cloud AI API + Offline Ollama)
 // ============================================================================
 
-fn resolve_ai_chat_key(state: &SharedState, preset: CloudAiPreset) -> Option<String> {
-    if let Ok(Some(k)) = state.secrets.get_secret("ai_chat_api_key") {
-        if !k.trim().is_empty() {
-            return Some(k);
-        }
-    }
-    let fallback_provider = match preset {
+fn vault_secret(state: &SharedState, provider: &str) -> Option<String> {
+    state
+        .secrets
+        .get_secret(provider)
+        .ok()
+        .flatten()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+}
+
+fn preset_vault_id(preset: CloudAiPreset) -> &'static str {
+    match preset {
         CloudAiPreset::OpenAi => "openai",
         CloudAiPreset::Groq => "groq",
         CloudAiPreset::Gemini => "gemini",
         CloudAiPreset::Custom => "openai",
-    };
-    state
-        .secrets
-        .get_secret(fallback_provider)
-        .ok()
-        .flatten()
-        .filter(|k| !k.trim().is_empty())
-}
-
-fn is_conversational_intent(intent: &Intent, raw: &str) -> bool {
-    match intent {
-        Intent::Clarify { reason_mn, .. } => {
-            // Keep explicit negation safety guard as non-chat
-            !reason_mn.contains("Үгүйсгэсэн")
-        }
-        Intent::AgentPlan { steps_hint, .. } => {
-            // Single-chunk general sentences without explicit multi-step markers go to AI Brain
-            steps_hint.len() <= 1 && !raw.to_lowercase().contains("нээгээд")
-        }
-        _ => false,
     }
 }
 
-/// Smart hybrid pipeline: executes concrete desktop/system commands end-to-end,
-/// or routes conversational Mongolian turns to the RAINY Dual-Brain (Cloud AI + Ollama),
-/// speaking replies aloud via RAINY Хоолой when TTS is enabled.
-fn run_hybrid_turn(
-    text: &str,
-    speak: bool,
-    app: &AppHandle,
-    state: &SharedState,
-) -> Result<ChatReply, String> {
-    let clean = text.trim();
-    if clean.is_empty() {
-        return Err("Хоосон мессеж байна.".into());
+fn cloud_target_for_preset(
+    preset: CloudAiPreset,
+    api_key: String,
+    configured: &AiBrainConfig,
+) -> CloudChatTarget {
+    if preset == configured.cloud_preset {
+        CloudChatTarget {
+            preset,
+            base_url: configured.cloud_base_url.clone(),
+            model: configured.cloud_model.clone(),
+            api_key,
+        }
+    } else {
+        CloudChatTarget {
+            preset,
+            base_url: preset.default_base_url().to_string(),
+            model: preset.default_model().to_string(),
+            api_key,
+        }
     }
-    let settings = state.personal.load_settings();
-    let phrases = state.personal.load_phrases();
-    let parsed = rainydive_core::parse_command(clean, &phrases);
+}
 
-    let (reply_text, provider, used_fallback, executed_action) =
-        if !is_conversational_intent(&parsed, clean) {
-            let res = execute_command(clean, app, state)?;
-            (res.message_mn, "RAINY Үйлдэл".to_string(), false, true)
-        } else {
-            let history_snapshot = state.chat_history.lock().unwrap().messages().to_vec();
-            let api_key = resolve_ai_chat_key(state, settings.ai_brain.cloud_preset);
-            let (reply, prov, fb) = generate_brain_reply(
-                &settings.ai_brain,
-                api_key.as_deref(),
-                &history_snapshot,
-                clean,
-            );
-            (reply, prov, fb, false)
-        };
-
-    let (user_msg, assistant_msg) = {
-        let mut hist = state.chat_history.lock().unwrap();
-        let u = hist.push_user(clean);
-        let a = hist.push_assistant(&reply_text, &provider);
-        (u, a)
-    };
-
-    let out = ChatReply {
-        user_message: user_msg,
-        assistant_message: assistant_msg.clone(),
-        provider,
-        used_fallback,
-        executed_action,
-    };
-
-    let _ = app.emit("rainydive://chat-reply", &out);
-
-    if speak && settings.tts_enabled && !state.stop.is_stopped() {
-        let tok = state.stop.token();
-        emit_voice_state(app, "speaking");
-        state.tts.speak(&assistant_msg.text, &tok);
+/// Collect Cloud AI keys Auto mode can try. Prefer the dedicated chat key and
+/// the selected preset, then any other saved Groq / OpenAI / Gemini vault key.
+fn resolve_ai_chat_targets(state: &SharedState, config: &AiBrainConfig) -> Vec<CloudChatTarget> {
+    let mut targets = Vec::new();
+    if let Some(key) = vault_secret(state, "ai_chat_api_key") {
+        targets.push(cloud_target_for_preset(config.cloud_preset, key, config));
+        if config.mode != AiBrainMode::Auto {
+            return targets;
+        }
+    } else if let Some(key) = vault_secret(state, preset_vault_id(config.cloud_preset)) {
+        targets.push(cloud_target_for_preset(config.cloud_preset, key, config));
+        if config.mode != AiBrainMode::Auto {
+            return targets;
+        }
     }
 
-    Ok(out)
+    if config.mode != AiBrainMode::Auto {
+        return targets;
+    }
+
+    for preset in [CloudAiPreset::Groq, CloudAiPreset::OpenAi, CloudAiPreset::Gemini] {
+        if targets.iter().any(|t| t.preset == preset) {
+            continue;
+        }
+        if let Some(key) = vault_secret(state, preset_vault_id(preset)) {
+            if targets.iter().any(|t| t.api_key == key) {
+                continue;
+            }
+            targets.push(cloud_target_for_preset(preset, key, config));
+        }
+    }
+    targets
+}
+
+fn cli_requests_hands_free() -> bool {
+    std::env::args().any(|arg| arg == "--hands-free" || arg == "--auto-listen")
+}
+
+fn should_auto_listen(state: &SharedState) -> bool {
+    state.personal.load_settings().ai_brain.auto_listen || cli_requests_hands_free()
 }
 
 #[tauri::command]
@@ -1034,7 +1167,7 @@ async fn get_ai_brain_status(state: State<'_, Arc<SharedState>>) -> Result<AiBra
     tauri::async_runtime::spawn_blocking(move || {
         let settings = st.personal.load_settings();
         let cfg = settings.ai_brain;
-        let has_cloud_key = resolve_ai_chat_key(&st, cfg.cloud_preset).is_some();
+        let has_cloud_key = !resolve_ai_chat_targets(&st, &cfg).is_empty();
         let (ollama_online, ollama_models) = match list_ollama_models(&cfg.ollama_url) {
             Ok(mods) => (true, mods),
             Err(_) => (false, Vec::new()),
@@ -1114,10 +1247,13 @@ async fn save_ai_brain_config(
         st.personal
             .save_settings(&settings)
             .map_err(|e| e.to_string())?;
+        if auto_listen {
+            let _ = apply_listening(true, None, &app_clone, &st);
+        }
         emit_state(&app_clone, &st);
 
         let cfg = settings.ai_brain;
-        let has_cloud_key = resolve_ai_chat_key(&st, cfg.cloud_preset).is_some();
+        let has_cloud_key = !resolve_ai_chat_targets(&st, &cfg).is_empty();
         let (ollama_online, ollama_models) = match list_ollama_models(&cfg.ollama_url) {
             Ok(mods) => (true, mods),
             Err(_) => (false, Vec::new()),
@@ -1137,32 +1273,6 @@ async fn save_ai_brain_config(
     })
     .await
     .map_err(|e| format!("AI тохиргоо хадгалах алдаа: {e}"))?
-}
-
-#[tauri::command]
-async fn send_chat_message(
-    text: String,
-    speak: Option<bool>,
-    app: AppHandle,
-    state: State<'_, Arc<SharedState>>,
-) -> Result<ChatReply, String> {
-    state.license.ensure_allowed()?;
-    let st = Arc::clone(&state);
-    let app_clone = app.clone();
-    let should_speak = speak.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || run_hybrid_turn(&text, should_speak, &app_clone, &st))
-        .await
-        .map_err(|e| format!("Ярианы алдаа: {e}"))?
-}
-
-#[tauri::command]
-fn get_chat_history(state: State<'_, Arc<SharedState>>) -> Vec<ChatMessage> {
-    state.chat_history.lock().unwrap().messages().to_vec()
-}
-
-#[tauri::command]
-fn clear_chat_history(state: State<'_, Arc<SharedState>>) {
-    state.chat_history.lock().unwrap().clear();
 }
 
 // ============================================================================
@@ -1504,12 +1614,11 @@ fn speak_test(state: State<'_, Arc<SharedState>>) -> Result<bool, String> {
         .speak_preview("Сайн байна уу, би Рэйни байна.", &state.stop.token()))
 }
 
-#[tauri::command]
-fn toggle_listening(
+fn apply_listening(
     enabled: bool,
     device_name: Option<String>,
-    app: AppHandle,
-    state: State<'_, Arc<SharedState>>,
+    app: &AppHandle,
+    state: &Arc<SharedState>,
 ) -> AppStateSnapshot {
     if state.stop.is_stopped() && enabled {
         state.engine.lock().unwrap().reset_emergency_stop();
@@ -1519,20 +1628,35 @@ fn toggle_listening(
     }
 
     if enabled {
+        if state.calibrating.load(Ordering::SeqCst) {
+            return state.snapshot();
+        }
+        if *state.listening.lock().unwrap() && state.capture.lock().unwrap().is_some() {
+            let snap = state.snapshot();
+            emit_state(app, state);
+            return snap;
+        }
         if let Err(msg) = state.license.ensure_allowed() {
             *state.audio_status_mn.lock().unwrap() = msg;
             *state.listening.lock().unwrap() = false;
-            emit_state(&app, &state);
+            emit_state(app, state);
             return state.snapshot();
         }
         let preferred = state.selected_audio_device.lock().unwrap().clone();
         let app_for_lvl = app.clone();
-        let state_for_lvl = Arc::clone(&state);
-        let voice_tx = ensure_voice_worker(&app, &state);
+        let state_for_lvl = Arc::clone(state);
+        let voice_tx = voice_worker(app, state);
+        let mut vad = VadConfig::default();
+        let profile = state.personal.load_voice_profile().unwrap_or_default();
+        if profile.calibrated {
+            if let Some(value) = profile.mic_threshold() {
+                vad.speech_threshold_rms = value;
+            }
+        }
 
         match AudioCaptureHandle::start(
             preferred.as_deref(),
-            VadConfig::default(),
+            vad,
             move |level| {
                 if let Ok(mut guard) = state_for_lvl.audio_level.lock() {
                     *guard = level.clone();
@@ -1541,7 +1665,7 @@ fn toggle_listening(
             },
             move |pcm_16k| {
                 // Hand the completed VAD segment to the voice worker; never block the audio thread.
-                let _ = voice_tx.send(pcm_16k);
+                let _ = voice_tx.try_send(pcm_16k);
             },
         ) {
             Ok(handle) => {
@@ -1549,26 +1673,38 @@ fn toggle_listening(
                     format!("Идэвхтэй: {}", handle.device_name);
                 *state.capture.lock().unwrap() = Some(handle);
                 *state.listening.lock().unwrap() = true;
-                emit_voice_state(&app, "listening");
+                emit_voice_state(app, "listening");
             }
             Err(err) => {
                 *state.audio_status_mn.lock().unwrap() = err.to_string();
+                state.voice_epoch.fetch_add(1, Ordering::SeqCst);
                 *state.capture.lock().unwrap() = None;
                 *state.listening.lock().unwrap() = false;
             }
         }
     } else {
+        state.voice_epoch.fetch_add(1, Ordering::SeqCst);
         *state.capture.lock().unwrap() = None;
         *state.listening.lock().unwrap() = false;
         *state.audio_level.lock().unwrap() = AudioLevel::default();
         *state.audio_status_mn.lock().unwrap() = "Түр зогссон".to_string();
-        emit_voice_state(&app, "idle");
+        emit_voice_state(app, "idle");
         let _ = app.emit("rainydive://audio-level", AudioLevel::default());
     }
 
     let snap = state.snapshot();
-    emit_state(&app, &state);
+    emit_state(app, state);
     snap
+}
+
+#[tauri::command]
+fn toggle_listening(
+    enabled: bool,
+    device_name: Option<String>,
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> AppStateSnapshot {
+    apply_listening(enabled, device_name, &app, &state)
 }
 
 #[tauri::command]
@@ -1761,18 +1897,88 @@ fn save_voice_profile(
 }
 
 #[tauri::command]
-fn enroll_voice_sample(
+async fn owner_voice(action: String, state: State<'_, Arc<SharedState>>) -> Result<(bool, usize), String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        use rainydive_windows::owner;
+        let root = st.personal.root();
+        if action == "info" { return owner::status(root); }
+        if st.calibrating.swap(true, Ordering::SeqCst) {
+            return Err("Өмнөх үйлдэл дуусаагүй байна.".into());
+        }
+        let change = || -> Result<(), String> {
+            if *st.listening.lock().unwrap() {
+                return Err("Эхлээд микрофон сонсох горимыг түр унтраана уу.".into());
+            }
+            if action == "erase" {
+                owner::erase(root)?;
+                *st.repetitions.lock().unwrap() = Default::default();
+                let mut phrases = st.personal.load_phrases();
+                phrases.retain(|p| !p.id.starts_with("heard-local-"));
+                return st.personal.save_phrases(&phrases).map_err(|e| e.to_string());
+            }
+            if st.stop.is_stopped() { return Err("Яаралтай зогсолт идэвхтэй.".into()); }
+            if action == "download" { return owner::download(root, &st.stop.token()); }
+            if action != "enroll" { return Err("Үйлдэл олдсонгүй.".into()); }
+            let epoch = st.voice_epoch.load(Ordering::SeqCst);
+            let device = st.selected_audio_device.lock().unwrap().clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            let vad = VadConfig { speech_threshold_rms: 0.008, silence_hangover_ms: 650 };
+            let mic = AudioCaptureHandle::start(device.as_deref(), vad, |_| {},
+                move |pcm| { let _ = tx.try_send(pcm); }).map_err(|e| e.to_string())?;
+            for _ in 0..160 {
+                if st.stop.is_stopped() || st.voice_epoch.load(Ordering::SeqCst) != epoch {
+                    return Err("Дээж авахыг цуцаллаа.".into());
+                }
+                if let Ok(pcm) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    drop(mic);
+                    return owner::enroll(root, &pcm);
+                }
+            }
+            Err("Яриа сонсогдсонгүй. Өгүүлбэрээ хэлсний дараа түр завсарлана уу.".into())
+        };
+        let result = change();
+        st.calibrating.store(false, Ordering::SeqCst);
+        result?;
+        owner::status(root)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn enroll_voice_sample(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<VoiceProfile, String> {
-    let mut profile = state.personal.load_voice_profile().unwrap_or_default();
-    profile.samples_count = profile.samples_count.saturating_add(1);
-    profile.calibrated = profile.samples_count >= 3;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    profile.embedding_fingerprint = format!("vp-{}-{:x}", profile.samples_count, stamp);
+    let state = Arc::clone(state.inner());
+    if state.calibrating.swap(true, Ordering::SeqCst) {
+        return Err("Дээж авч байна.".into());
+    }
+    let worker = Arc::clone(&state);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if *worker.listening.lock().unwrap() || worker.stop.is_stopped() {
+            return Err("Сонсох горимыг унтрааж, яаралтай зогсолтыг цуцална уу.".to_string());
+        }
+        let epoch = worker.voice_epoch.load(Ordering::SeqCst);
+        let device = worker.selected_audio_device.lock().unwrap().clone();
+        let (send, receive) = mpsc::sync_channel(80);
+        let capture = AudioCaptureHandle::start(
+            device.as_deref(), VadConfig::default(),
+            move |level| { let _ = send.try_send(level.rms); },
+            |_| {},
+        ).map_err(|e| e.to_string())?;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if worker.stop.is_stopped() || worker.voice_epoch.load(Ordering::SeqCst) != epoch {
+                return Err("Дээж авахыг зогсоолоо.".to_string());
+            }
+        }
+        drop(capture);
+        rainydive_windows::audio::calibration_threshold(receive.try_iter().collect())
+    }).await;
+    state.calibrating.store(false, Ordering::SeqCst);
+    let threshold = result.map_err(|e| e.to_string())??;
+    let mut profile = state.personal.load_voice_profile().map_err(|e| e.to_string())?;
+    profile.add_mic_threshold(threshold);
     state
         .personal
         .save_voice_profile(&profile)
@@ -1881,10 +2087,14 @@ fn get_settings(state: State<'_, Arc<SharedState>>) -> AppSettings {
 
 #[tauri::command]
 fn save_settings(
-    settings: AppSettings,
+    settings: serde_json::Value,
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<AppSettings, String> {
+    let settings = state
+        .personal
+        .merge_settings_payload(settings)
+        .map_err(|e| e.to_string())?;
     {
         let mut engine = state.engine.lock().unwrap();
         engine.set_dry_run(settings.dry_run_default);
@@ -1935,6 +2145,8 @@ fn set_window_mode(window: WebviewWindow, mode: String) -> Result<(), String> {
         "settings" => LogicalSize::new(960.0, 640.0),
         other => return Err(format!("Тодорхойгүй цонхны горим: {}", other)),
     };
+    let minimum = if mode == "pill" { 60.0 } else { 360.0 };
+    window.set_min_size(Some(LogicalSize::new(320.0, minimum))).map_err(|e| e.to_string())?;
     window
         .set_size(Size::Logical(size))
         .map_err(|e| e.to_string())?;
@@ -2321,6 +2533,7 @@ pub fn run() {
                     "tray_pill" => focus_window_in_mode(app, "pill"),
                     "tray_settings" => focus_window_in_mode(app, "settings"),
                     "tray_stop" => {
+                        st_menu.voice_epoch.fetch_add(1, Ordering::SeqCst);
                         *st_menu.capture.lock().unwrap() = None;
                         *st_menu.listening.lock().unwrap() = false;
                         let entry = st_menu.engine.lock().unwrap().trigger_emergency_stop();
@@ -2353,6 +2566,7 @@ pub fn run() {
             let listener = HotkeyListener::start(
                 st_stop.stop.clone(),
                 Arc::new(move || {
+                    st_stop.voice_epoch.fetch_add(1, Ordering::SeqCst);
                     *st_stop.capture.lock().unwrap() = None;
                     *st_stop.listening.lock().unwrap() = false;
                     let entry = st_stop.engine.lock().unwrap().trigger_emergency_stop();
@@ -2368,7 +2582,19 @@ pub fn run() {
             // 3. Auto-start Telegram Bot remote control worker if enabled
             start_telegram_worker(app.handle().clone(), Arc::clone(&shared_for_setup));
 
-            // 4. Sync 3-day trial / license status with Cloudflare Worker in background
+            // 4. Hands-free / Auto listen: start the microphone when configured
+            // or when the installer launched the app with --hands-free.
+            if should_auto_listen(&shared_for_setup) {
+                let listen_app = app.handle().clone();
+                let listen_state = Arc::clone(&shared_for_setup);
+                let _ = std::thread::Builder::new()
+                    .name("rainydive-auto-listen".into())
+                    .spawn(move || {
+                        let _ = apply_listening(true, None, &listen_app, &listen_state);
+                    });
+            }
+
+            // 5. Sync 3-day trial / license status with Cloudflare Worker in background
             let lic_app = app.handle().clone();
             let lic_state = Arc::clone(&shared_for_setup);
             let _ = std::thread::Builder::new()
@@ -2380,6 +2606,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sample_bank,
+            owner_voice,
             get_app_state,
             get_apps_catalog,
             open_catalog_app,
@@ -2426,9 +2654,6 @@ pub fn run() {
             get_ai_brain_status,
             probe_ollama_models,
             save_ai_brain_config,
-            send_chat_message,
-            get_chat_history,
-            clear_chat_history,
             get_telegram_status,
             save_telegram_config,
             test_telegram_message,
@@ -2441,4 +2666,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");
 }
-

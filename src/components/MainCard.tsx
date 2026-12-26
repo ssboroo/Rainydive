@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import { bridge } from "../lib/bridge";
 import {
   CheckCircle2,
-  MessageCircle,
   Mic,
   Minus,
   OctagonAlert,
@@ -10,11 +9,10 @@ import {
   RotateCcw,
   Settings,
   ShieldAlert,
-  Trash2,
   X,
   XCircle,
 } from "lucide-react";
-import type { AppStateSnapshot, ChatMessage, GoalTaskState, LicenseStatusDto, VoiceState } from "../lib/types";
+import type { AppStateSnapshot, GoalTaskState, LicenseStatusDto, VoiceState } from "../lib/types";
 import { formatRemainingMn } from "../views/LicenseGate";
 import { RainyLogo, RainyWordmark } from "./RainyLogo";
 import { Waveform } from "./Waveform";
@@ -66,40 +64,19 @@ export const MainCard: React.FC<MainCardProps> = ({
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [goalTask, setGoalTask] = useState<GoalTaskState | null>(null);
-  const [chatMode, setChatMode] = useState(false);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
-  const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
-    void bridge.getChatHistory().then((msgs) => {
-      if (alive) setChatMessages(msgs);
-    });
-    let unsubChat: (() => void) | undefined;
     let unsubVoice: (() => void) | undefined;
-    void bridge.subscribeChatReply((rep) => {
-      setChatMessages((prev) => {
-        const exists = prev.some((m) => m.id === rep.assistant_message.id);
-        if (exists) return prev;
-        return [...prev.slice(-22), rep.user_message, rep.assistant_message];
-      });
-    }).then((u) => {
-      unsubChat = u;
-    });
     void bridge.subscribeVoiceState((vs) => setVoiceState(vs)).then((u) => {
-      unsubVoice = u;
+      if (alive) unsubVoice = u; else u();
     });
     return () => {
       alive = false;
-      unsubChat?.();
       unsubVoice?.();
     };
   }, []);
-
-  useEffect(() => {
-    if (chatMode) chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chatMessages, chatMode]);
 
   useEffect(() => {
     let alive = true;
@@ -136,16 +113,7 @@ export const MainCard: React.FC<MainCardProps> = ({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      if (chatMode) {
-        const rep = await bridge.sendChatMessage(trimmed, true);
-        setChatMessages((prev) => {
-          const exists = prev.some((m) => m.id === rep.assistant_message.id);
-          if (exists) return prev;
-          return [...prev.slice(-22), rep.user_message, rep.assistant_message];
-        });
-      } else {
-        await onRunCommand(trimmed);
-      }
+      await onRunCommand(trimmed);
       setInput("");
     } finally {
       setBusy(false);
@@ -171,9 +139,9 @@ export const MainCard: React.FC<MainCardProps> = ({
   const isOffline = state.mode === "offline";
 
   return (
-    <div className="frosted-card w-[380px] min-h-[420px] rounded-[26px] p-5 flex flex-col justify-between relative overflow-hidden">
+    <div className="frosted-card w-full h-full min-h-0 rounded-[22px] p-3 flex flex-col gap-1.5 relative overflow-hidden">
       {/* Top Bar (draggable frameless header) */}
-      <div data-tauri-drag-region className="flex items-center justify-between cursor-grab active:cursor-grabbing select-none">
+      <div data-tauri-drag-region className="flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none">
         <div data-tauri-drag-region className="flex items-center gap-2">
           <RainyLogo variant="blue-circle" size={26} />
           <RainyWordmark className="text-[13px]" />
@@ -195,19 +163,6 @@ export const MainCard: React.FC<MainCardProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setChatMode((v) => !v)}
-            title="Монгол AI дуут ярилцах горим"
-            className={`h-7 px-2 rounded-full flex items-center gap-1 text-[11px] font-semibold border transition ${
-              chatMode
-                ? "bg-[#1764FF] text-white border-[#1764FF]"
-                : "bg-white/75 text-[#111827] border-[#111827]/[0.08] hover:bg-white"
-            }`}
-          >
-            <MessageCircle className="w-3 h-3" />
-            <span>Ярилцах</span>
-          </button>
-          <button
-            type="button"
             onClick={onMinimizeToPill}
             title="Жижигрүүлэх (Рэйни капсул)"
             className="w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[#111827] hover:bg-[#111827]/[0.06] transition"
@@ -226,7 +181,7 @@ export const MainCard: React.FC<MainCardProps> = ({
       </div>
 
       {license && license.status === "trial" && (
-        <div className="mt-1.5 px-2.5 py-1 rounded-full bg-[#1764FF]/[0.08] border border-[#1764FF]/20 flex items-center justify-between text-[10.5px]">
+        <div className="shrink-0 px-2.5 py-1 rounded-full bg-[#1764FF]/[0.08] border border-[#1764FF]/20 flex items-center justify-between text-[10.5px]">
           <span className="text-[#111827] font-medium truncate">
             Туршилт: {formatRemainingMn(license.remaining_seconds)}
           </span>
@@ -242,62 +197,14 @@ export const MainCard: React.FC<MainCardProps> = ({
         </div>
       )}
 
-      {chatMode ? (
-        <div className="flex-1 my-2 flex flex-col min-h-[185px] max-h-[215px]">
-          <div className="flex items-center justify-between mb-1.5 px-1">
-            <span className="text-[11px] font-semibold text-[#1764FF]">{headline}</span>
-            {chatMessages.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  void bridge.clearChatHistory();
-                  setChatMessages([]);
-                }}
-                className="inline-flex items-center gap-1 text-[10.5px] text-[#8E8E93] hover:text-rose-600 transition"
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>Яриа цэвэрлэх</span>
-              </button>
-            )}
-          </div>
-          <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-            {chatMessages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-4 text-[11.5px] text-[#8E8E93]">
-                <p className="font-medium text-[#111827]">RAINY-тэй монголоор ярилцаарай</p>
-                <p className="mt-1">Микрофон дээр дарах эсвэл доор бичээд асуулт, команд өгнө үү.</p>
-              </div>
-            ) : (
-              chatMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-[11.5px] leading-snug ${
-                      m.role === "user"
-                        ? "bg-[#1764FF] text-white"
-                        : "bg-white/90 text-[#111827] border border-[#111827]/[0.07]"
-                    }`}
-                  >
-                    {m.text}
-                  </div>
-                  {m.role === "assistant" && m.provider && (
-                    <span className="mt-0.5 px-1 text-[9.5px] text-[#8E8E93]">{m.provider}</span>
-                  )}
-                </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
-          </div>
-        </div>
-      ) : (
-        /* Center Hero: Mic + Symmetric Blue/Cyan Waveform + Status Headline */
-        <div className="flex flex-col items-center justify-center py-3 space-y-2.5">
+      <section className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden" aria-label="Командын төлөв">
+        {!state.emergency_stopped && !state.pending_approval && (
+        <div className="flex flex-col items-center justify-center py-1 space-y-1">
           <div className="w-9 h-9 rounded-full bg-[#1764FF]/10 flex items-center justify-center text-[#1764FF]">
             <Mic className="w-4 h-4 stroke-[2.2]" />
           </div>
 
-          <Waveform active={state.listening || (!state.emergency_stopped && !state.pending_approval)} bars={state.audio_level.bars} />
+          <Waveform active={state.listening && !state.emergency_stopped} bars={state.audio_level.bars} />
 
           <h1 className="text-[22px] font-semibold tracking-tight text-[#111827]">
             {headline}
@@ -361,7 +268,7 @@ export const MainCard: React.FC<MainCardProps> = ({
         <div className="mb-2.5 rounded-2xl px-3 py-2 bg-white/80 border border-[#111827]/[0.08] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#1764FF] shrink-0" />
-            <span className="text-[11.5px] text-[#111827] truncate">{lastResult}</span>
+            <span className="text-[11.5px] text-[#111827] break-words">{lastResult}</span>
           </div>
           <button
             type="button"
@@ -400,20 +307,21 @@ export const MainCard: React.FC<MainCardProps> = ({
           </button>
         )}
 
-      {/* Clean Light Rounded Input Pill */}
-      <form onSubmit={(e) => void submit(e)} className="mb-4">
+      </section>
+      {/* Command input */}
+      <form onSubmit={(e) => void submit(e)} className="shrink-0 mb-1">
         <input
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          disabled={busy}
-          placeholder={chatMode ? "RAINY-д бичих эсвэл ярих…" : "Тооны машинаа нээ"}
+          disabled={busy || state.emergency_stopped}
+          placeholder="Тооны машинаа нээ"
           className="w-full h-11 px-4 rounded-2xl bg-white/80 border border-[#111827]/[0.09] text-[13.5px] text-[#111827] placeholder:text-[#8E8E93] text-center focus:outline-none focus:bg-white focus:border-[#1764FF]/50 focus:ring-4 focus:ring-[#1764FF]/10 transition"
         />
       </form>
 
       {/* Bottom 3-Button Circular Dock */}
-      <div className="flex items-center justify-center gap-6 pb-1">
+      <div className="flex items-center justify-center gap-6 pb-1 shrink-0">
         {/* Left: Pause / Emergency Stop */}
         <button
           type="button"
@@ -441,6 +349,7 @@ export const MainCard: React.FC<MainCardProps> = ({
         {/* Center: Large #1764FF Circular Microphone Button */}
         <button
           type="button"
+          disabled={state.emergency_stopped}
           onClick={onToggleListen}
           title={state.listening ? "Сонсохоо зогсоох" : "Дуугаар удирдах"}
           className="w-16 h-16 rounded-full bg-[#1764FF] hover:bg-[#1356DF] active:scale-95 text-white flex items-center justify-center transition shadow-[0_12px_28px_-4px_rgba(23,100,255,0.55)]"

@@ -128,6 +128,19 @@ export interface AppSettings {
   tts_enabled?: boolean;
   tts_volume?: number;
   tts_rate?: number;
+  tts_voice?: string;
+  telegram_enabled?: boolean;
+  telegram_allowed_chat_id?: number | null;
+  ai_brain?: {
+    mode: "auto" | "cloud_only" | "ollama_only";
+    cloud_preset: "open_ai" | "groq" | "gemini" | "custom";
+    cloud_base_url: string;
+    cloud_model: string;
+    ollama_url: string;
+    ollama_model: string;
+    auto_listen: boolean;
+  };
+  settings_version?: number;
 }
 
 export interface VoicePrefs {
@@ -201,6 +214,7 @@ export interface TelegramStatus {
 export type VoiceState = "idle" | "listening" | "transcribing" | "thinking" | "speaking";
 
 export interface TranscriptEvent {
+  command?: string | null;
   text: string;
   wake_matched: boolean;
   source: string;

@@ -1,3 +1,4 @@
+pub mod owner;
 pub mod audio;
 pub mod autostart;
 pub mod control;

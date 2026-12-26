@@ -1,9 +1,13 @@
+import { OwnerVoice } from "../components/OwnerVoice";
+import { SampleBank } from "../components/SampleBank";
 import React, { useEffect, useState } from "react";
 import { AudioWaveform, CheckCircle2, Lock, Mic, Plus, RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
+import { buildCorrection } from "../lib/correction";
 import { bridge } from "../lib/bridge";
 import type { AppSettings, AppStateSnapshot, CustomPhrase } from "../lib/types";
 
 interface PersonalizationProps {
+  heard: string;
   state: AppStateSnapshot;
   settings: AppSettings;
   phrases: CustomPhrase[];
@@ -13,6 +17,7 @@ interface PersonalizationProps {
 }
 
 export const Personalization: React.FC<PersonalizationProps> = ({
+  heard,
   state,
   settings,
   phrases,
@@ -20,6 +25,27 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   onDeletePhrase,
   onSaveSettings,
 }) => {
+  const [wake, setWake] = useState(settings.wake_word || "Рэйни");
+  const [draft, setDraft] = useState("");
+  const [correction, setCorrection] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const remember = async () => {
+    if (!draft || !correction.trim() || saving) return;
+    setSaving(true);
+    try {
+      await onSavePhrase(buildCorrection(phrases, draft, correction));
+      setNotice("Засварыг хадгаллаа. Дараагийн удаа энэ хэллэгийг бүтнээр нь танивал ашиглана.");
+      setDraft("");
+      setCorrection("");
+    } catch (error) {
+      setNotice(String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState("");
   const [action, setAction] = useState("");
@@ -64,17 +90,18 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   const handleRecordSample = async () => {
     if (recordingSample) return;
     setRecordingSample(true);
-    setVoiceNote("«Рэйни, сайн байна уу» гэж тод хэлнэ үү... (2 сек)");
-    await new Promise((r) => setTimeout(r, 1800));
+    setVoiceNote("Түр завсарлаад «Рэйни, сайн байна уу» гэж хэлнэ үү. 3 секунд хэмжинэ.");
     try {
       const updated = await bridge.enrollVoiceSample();
       setSamplesCount(updated.samples_count);
       setCalibrated(updated.calibrated);
       setVoiceNote(
         updated.calibrated
-          ? "Таны хоолойн профайл бүрэн баталгаажлаа!"
+          ? "Микрофоны мэдрэмжийг тохирууллаа. Сонсох горимыг асаана уу."
           : `Дээж #${updated.samples_count} амжилттай бүртгэгдлээ (нийт 3 дээж хэрэгтэй)`
       );
+    } catch (error) {
+      setVoiceNote(String(error));
     } finally {
       setRecordingSample(false);
     }
@@ -92,12 +119,35 @@ export const Personalization: React.FC<PersonalizationProps> = ({
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
+      <OwnerVoice listening={state.listening} />
+      <SampleBank />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Custom Phrases CRUD */}
         <div className="lg:col-span-7 studio-surface rounded-2xl p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#1764FF]" />
             <h2 className="text-sm font-semibold text-[#111827]">Миний хэллэг ({phrases.length})</h2>
+          </div>
+
+          <div className="rounded-xl bg-blue-50 p-3 text-xs space-y-2">
+            <strong>Сүүлд таньсан хэллэгийг засах</strong>
+            <p className="break-words">{draft || heard || "Микрофоноор команд хэлсний дараа энд харагдана."}</p>
+            {draft ? (
+              <div className="space-y-2">
+                <input className="w-full rounded-lg px-3 py-2" value={correction}
+                  onChange={(e) => setCorrection(e.target.value)}
+                  maxLength={160} placeholder="Зөв команд, жишээ нь тооны машин нээ" />
+                <p>Хэллэг болон зөв командыг энэ компьютерт хадгална.</p>
+                <button type="button" className="text-blue-700 mr-4" disabled={saving || !correction.trim()}
+                  onClick={() => void remember()}>Засварыг санах</button>
+                <button type="button" disabled={saving} onClick={() => { setDraft(""); setNotice(""); }}>Болих</button>
+              </div>
+            ) : heard && (
+              <button type="button" className="text-blue-700" onClick={() => {
+                setDraft(heard); setCorrection(""); setNotice("");
+              }}>Засах</button>
+            )}
+            <p role="status">{notice}</p>
           </div>
 
           <form onSubmit={(e) => void handleAdd(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -161,7 +211,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <AudioWaveform className="w-4 h-4 text-[#1764FF]" />
-                <h2 className="text-sm font-semibold text-[#111827]">Миний хоолой</h2>
+                <h2 className="text-sm font-semibold text-[#111827]">Микрофоны мэдрэмж</h2>
               </div>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 text-[10.5px] font-medium">
                 <Lock className="w-3 h-3" />
@@ -170,7 +220,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
             </div>
 
             <p className="text-[11.5px] text-[#8E8E93] leading-relaxed">
-              Өөрийн хоолойн 3 дээж бүртгэснээр өрөөнд өөр хүн «Рэйни» гэж дуудахад андуурч ажиллахаас сэргийлнэ.
+              Сонсох горимыг унтраагаад 3 удаа ярьж микрофоны мэдрэмжийг тохируулна. Дууны түвшний хэмжилтийг хадгална. Эзний шүүлтүүрийг дээр тусад нь тохируулна.
             </p>
 
             {/* Owner name input + Save */}
@@ -239,6 +289,21 @@ export const Personalization: React.FC<PersonalizationProps> = ({
           </div>
 
           <div className="studio-surface rounded-2xl p-5 space-y-2.5">
+            <label className="block text-xs font-medium">
+              Дуудах нэр
+              <input value={wake} maxLength={32} onChange={(e) => setWake(e.target.value)}
+                className="w-full bg-white rounded-lg border p-2 mt-1" />
+            </label>
+            <button type="button" className="text-blue-700 text-xs" disabled={!wake.trim()}
+              onClick={() => void onSaveSettings({ ...settings, wake_word: wake.trim(), wake_word_enabled: true })}>
+              Нэрийг хадгалж, нэрээр дуудах горимыг асаах
+            </button>
+            {settings.wake_word_enabled && (
+              <button type="button" className="block text-xs"
+                onClick={() => void onSaveSettings({ ...settings, wake_word_enabled: false })}>
+                «{settings.wake_word}» гэж дуудах шаардлагыг цуцлах
+              </button>
+            )}
             <h3 className="text-sm font-semibold text-[#111827]">Офлайн ярианы хөдөлгүүр</h3>
             <button
               type="button"
@@ -254,9 +319,9 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                   : "bg-[#F5F7FA]/80 border-[#111827]/[0.06] hover:border-[#111827]/15"
               }`}
             >
-              <div className="text-xs font-semibold text-[#111827]">Whisper Large-v3 Turbo MN (Үндсэн · Зөвлөмж)</div>
+              <div className="text-xs font-semibold text-[#111827]">Whisper MN (Үндсэн)</div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Монгол кирилл яриа болон командыг хамгийн өндөр нарийвчлалтай танина.
+                Суулгасан Whisper загвараар монгол яриаг текст болгоно.
               </div>
             </button>
 

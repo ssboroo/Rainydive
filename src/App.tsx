@@ -65,6 +65,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [phrases, setPhrases] = useState<CustomPhrase[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [heard, setHeard] = useState("");
   const [lastResult, setLastResult] = useState<string | null>(null);
   const [license, setLicense] = useState<LicenseStatusDto | null>(null);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
@@ -120,6 +121,7 @@ export const App: React.FC = () => {
 
     let unsubTranscript: (() => void) | undefined;
     void bridge.subscribeTranscript((ev) => {
+      setHeard(ev.command?.trim() ?? "");
       if (ev.text.trim()) setLastResult(ev.text);
     }).then((u) => {
       unsubTranscript = u;
@@ -138,6 +140,7 @@ export const App: React.FC = () => {
   // Sync native Tauri window size whenever windowMode changes
   useEffect(() => {
     void bridge.setWindowMode(windowMode);
+    if (windowMode === "settings") void bridge.getPhrases().then(setPhrases);
   }, [windowMode]);
 
   // Esc collapses expanded Settings back to the compact card
@@ -170,11 +173,19 @@ export const App: React.FC = () => {
     setJournal(jr);
   };
 
-  const handleRunCommand = async (cmd: string) => {
-    const res = await bridge.runCommand(cmd);
-    setLastResult(res.message_mn);
+  const runWithFeedback = async (cmd: string) => {
+    let message = "";
+    try {
+      const res = await bridge.runCommand(cmd);
+      message = res.message_mn;
+    } catch (error) {
+      message = String(error);
+    }
+    setLastResult(message || null);
     await refreshAll();
+    return message;
   };
+  const handleRunCommand = async (cmd: string) => { await runWithFeedback(cmd); };
 
   const inTauri = isTauriRuntime();
 
@@ -187,7 +198,7 @@ export const App: React.FC = () => {
         }`}
       >
         <MinimizedPill
-          listening={state.listening || !state.emergency_stopped}
+          listening={state.listening && !state.emergency_stopped}
           bars={state.audio_level.bars}
           onExpandToCard={() => {
             setWindowMode("card");
@@ -207,7 +218,7 @@ export const App: React.FC = () => {
     return (
       <div
         className={`h-screen w-screen flex items-center justify-center ${
-          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+          inTauri ? "bg-transparent" : "rainy-canvas p-2"
         }`}
       >
         <LicenseGate
@@ -225,9 +236,10 @@ export const App: React.FC = () => {
     return (
       <div
         className={`h-screen w-screen flex items-center justify-center ${
-          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+          inTauri ? "bg-transparent" : "rainy-canvas p-2"
         }`}
       >
+        <div className="w-full h-full max-w-[480px] max-h-[560px]">
         <MainCard
           state={state}
           lastResult={lastResult}
@@ -277,6 +289,7 @@ export const App: React.FC = () => {
           onboardingOpen={onboardingOpen}
           onOnboardingFinish={() => setOnboardingOpen(false)}
         />
+        </div>
       </div>
     );
   }
@@ -285,7 +298,7 @@ export const App: React.FC = () => {
   return (
     <div
       className={`h-screen w-screen flex items-center justify-center ${
-        inTauri ? "bg-transparent" : "rainy-canvas p-6"
+        inTauri ? "bg-transparent" : "rainy-canvas p-2"
       }`}
     >
       <div
@@ -420,6 +433,7 @@ export const App: React.FC = () => {
 
           {activeTab === "personal" && (
             <Personalization
+              heard={heard}
               state={state}
               settings={settings}
               phrases={phrases}
@@ -438,7 +452,7 @@ export const App: React.FC = () => {
 
           {activeTab === "apps" && <ToolsApps />}
 
-          {activeTab === "tools" && <ToolsWorkbench onRunCommand={handleRunCommand} />}
+          {activeTab === "tools" && <ToolsWorkbench onRunCommand={runWithFeedback} />}
 
           {activeTab === "agent" && (
             <AgentJournal
@@ -460,5 +474,3 @@ export const App: React.FC = () => {
     </div>
   );
 };
-
-

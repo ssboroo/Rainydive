@@ -171,6 +171,7 @@ pub fn classify_risk(intent: &Intent) -> RiskLevel {
         Intent::AgentPlan { .. } => RiskLevel::NeedsApproval,
         Intent::MergeExcel { .. } => RiskLevel::Safe,
         Intent::InspectExcel { .. }
+        | Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext
         | Intent::ListFiles { .. }
         | Intent::OpenFolder { .. }
         | Intent::OpenApp { .. }
@@ -244,6 +245,22 @@ impl AgentEngine {
 
     pub fn set_step_budget(&mut self, budget: usize) {
         self.config.step_budget = budget.max(1);
+    }
+
+    pub fn record_desktop_result(&mut self, result: &mut RouteResult, error: Option<String>) {
+        if let Some(reason) = error {
+            result.executed_offline = false;
+            result.state = AgentState::Failed;
+            if self.journal.last().is_some_and(|j| j.id == result.journal_entry.id) {
+                self.state = AgentState::Failed;
+            }
+            result.message_mn = format!("Үйлдэл амжилтгүй. {reason}");
+            result.journal_entry.outcome = "failed".into();
+        }
+        result.journal_entry.summary_mn.clone_from(&result.message_mn);
+        if let Some(entry) = self.journal.iter_mut().find(|j| j.id == result.journal_entry.id) {
+            *entry = result.journal_entry.clone();
+        }
     }
 
     pub fn journal(&self) -> &[JournalEntry] {
@@ -570,6 +587,8 @@ pub fn describe_intent_mn(intent: &Intent) -> String {
     match intent {
         Intent::MergeExcel { .. } => "Excel файлуудыг нэгтгэх".into(),
         Intent::InspectExcel { path } => format!("Excel файл шалгах ({})", path),
+        Intent::OfficeOpen { .. } | Intent::OfficePick { .. } => "Баримт нээх".into(),
+        Intent::OfficeFind { .. } | Intent::OfficeNext => "Баримт дотор хайх".into(),
         Intent::ListFiles { category, .. } => format!("{} жагсаах", category.label_mn()),
         Intent::OpenFolder { folder } => format!("Хавтас нээх ({})", folder),
         Intent::OpenApp { app } => format!("{} нээх", app.display_mn()),
@@ -690,5 +709,3 @@ mod tests {
         assert!(clean.contains("[filtered]"));
     }
 }
-
-

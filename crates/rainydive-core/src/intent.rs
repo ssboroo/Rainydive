@@ -1,3 +1,5 @@
+mod near;
+pub use near::resolve_desktop;
 use serde::{Deserialize, Serialize};
 
 use crate::personal::CustomPhrase;
@@ -146,6 +148,7 @@ pub enum ScrollDirection {
 pub enum Intent {
     MergeExcel { folder: Option<String> },
     InspectExcel { path: String },
+    OfficeOpen { name: String }, OfficeFind { term: String }, OfficePick { index: usize }, OfficeNext,
     ListFiles { category: FileCategory, folder: Option<String> },
     OpenFolder { folder: String },
     OpenApp { app: AppTarget },
@@ -319,7 +322,20 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
-    for phrase in custom_phrases {
+    // Corrections take precedence over broad user shortcuts but only for
+    // the complete utterance. Keep negation checks above this point.
+    let exact = |text: &str| normalize_mn(text).trim_end_matches(['.', '!', '?', ',', '…', ' ']).to_owned();
+    let key = exact(&cleaned);
+    for phrase in custom_phrases.iter().filter(|p| p.enabled && p.id.starts_with("heard-")) {
+        if !key.is_empty() && exact(&phrase.trigger) == key && detect_risky_action(&cleaned).is_none() {
+            return Intent::CustomPhrase {
+                phrase_id: phrase.id.clone(),
+                name: phrase.name.clone(),
+                mapped_command: phrase.action_command.clone(),
+            };
+        }
+    }
+    for phrase in custom_phrases.iter().filter(|p| !p.id.starts_with("heard-")) {
         if !phrase.enabled {
             continue;
         }
@@ -333,6 +349,10 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         }
     }
 
+    if let Some(task) = crate::simple::lookup(&key) {
+        return task.intent();
+    }
+
     if let Some(summary) = detect_risky_action(&cleaned) {
         return Intent::RiskySystemAction {
             action_summary: summary.to_string(),
@@ -340,9 +360,22 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
+    if matches!(key.as_str(),
+        "toonii mashinaa nee" | "toonii mashin nee" | "tooni mashinaa nee" |
+        "тооны машинаа нээ" | "тооны машинаа нээгээч" | "тооны машин нээ ээ" |
+        "тооны машин нээж өгөөч" | "тоны машинаа нээ" | "тооны машин нэ")
+    {
+        return Intent::OpenApp { app: AppTarget::Calculator };
+    }
+
+    if let Some(turn) = crate::follow::parse(&cleaned) { return turn; }
     // Web search: "Google дээр ... хай", "YouTube дээр ... хай", "Хөтөч нээгээд ... хай"
     if let Some((engine, query, url)) = parse_web_search(&cleaned) {
         return Intent::WebSearch { engine, query, url };
+    }
+
+    if let Some(request) = crate::documents::request(&cleaned) {
+        return request;
     }
 
     // Everyday 1: Current local time & date (100% offline, before is_question)
@@ -1563,4 +1596,106 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
 
+    #[test]
+    fn latin_and_cyrillic_calculator_commands() {
+        for command in ["toonii mashinaa nee", "Рэйни, тооны машинаа нээ!"] {
+            assert_eq!(parse_command(command, &[]), Intent::OpenApp { app: AppTarget::Calculator });
+        }
+    }
+
+    #[test]
+    fn correction_respects_negation_and_sentence_boundaries() {
+        let mut phrases = [CustomPhrase {
+            id: "heard-1".into(), name: "Засвар".into(), enabled: true,
+            trigger: "тони мишин".into(), action_command: "тооны машин нээ".into(),
+        }];
+        assert!(matches!(parse_command("Рэйни, ТОНИ мишин.", &phrases), Intent::CustomPhrase { .. }));
+        assert!(!matches!(parse_command("тони мишин гэж хай", &phrases), Intent::CustomPhrase { .. }));
+        assert!(matches!(parse_command("битгий тони мишин", &phrases), Intent::Clarify { .. }));
+        phrases[0].enabled = false;
+        assert!(!matches!(parse_command("тони мишин", &phrases), Intent::CustomPhrase { .. }));
+    }
+}
+
+// The desktop command parser also recognises nouns inside ordinary sentences.
+// Require an explicit instruction before permitting dispatch from user input.
+pub fn desktop_command(raw: &str, phrases: &[CustomPhrase]) -> bool {
+    fn check(raw: &str, phrases: &[CustomPhrase], depth: u8) -> bool {
+        if depth > 3 { return false; }
+        let (_, normalized) = strip_wake_word(raw);
+        let text = normalized.trim_end_matches(['.', '!', ',', '…', ' ']);
+        if text.is_empty() || is_negation(text) || is_question(text) {
+            return false;
+        }
+        let intent = parse_command(text, phrases);
+        match &intent {
+            Intent::Clarify { .. } | Intent::CheckWeather { .. } | Intent::CheckTimeDate => return false,
+            Intent::AgentPlan { steps_hint, .. } => {
+                return (2..=12).contains(&steps_hint.len())
+                    && steps_hint.iter().all(|s| check(s, phrases, depth + 1));
+            }
+            Intent::CustomPhrase { phrase_id, mapped_command, .. } => {
+                return phrases.iter().any(|p| p.id == *phrase_id && p.enabled
+                    && normalize_mn(&p.trigger).trim_end_matches(['.', '!', ',', '…', ' ']) == text)
+                    && check(mapped_command, &[], depth + 1);
+            }
+            Intent::OfficeOpen { .. } | Intent::OfficeFind { .. } | Intent::OfficePick { .. } | Intent::OfficeNext => return true,
+            Intent::Dictate { .. } | Intent::OpenAndType { .. } => return true,
+            Intent::VoiceGrid { cell: Some(_) } => {
+                return ["тор ", "дэлгэцийн тор ", "grid ", "нүд ", "nud "].iter()
+                    .any(|prefix| text.strip_prefix(prefix).is_some_and(|rest| {
+                        let number = rest.strip_suffix(" дээр дар").unwrap_or(rest);
+                        number.parse::<u8>().is_ok()
+                    }));
+            }
+            Intent::VoiceGrid { cell: None } => return matches!(text, "тор" | "дэлгэцийн тор" | "grid" | "тор гарга"),
+            Intent::Calculate { .. } if text.chars().all(|c| c.is_ascii_digit() || "+-*/(). ".contains(c)) => return true,
+            _ => {}
+        }
+
+        if crate::simple::lookup(text).is_some() || crate::documents::request(text).is_some() {
+            return true;
+        }
+        if matches!(text, "шинэ таб" | "дараагийн таб" | "өмнөх таб" | "шинэ файл"
+            | "бүтэн дэлгэц" | "скриншот" | "дэлгэцийн зураг" | "дараагийн дуу" | "өмнөх дуу"
+            | "пауз" | "дуугүй" | "new tab" | "next tab" | "previous tab" | "select all"
+            | "alt tab" | "слайд эхлүүл" | "команд палетт" | "тооны машин нээ ээ") {
+            return true;
+        }
+        let base = [" өгөөч", " өг", " уу"].iter().find_map(|end| text.strip_suffix(end)).unwrap_or(text);
+        let last = base.split_whitespace().next_back().unwrap_or("");
+        let first = base.split_whitespace().next().unwrap_or("");
+        matches!(last,
+            "нээ" | "нэ" | "нээгээч" | "нээгээд" | "нээж" | "асаа" | "ажиллуул" | "хаа" | "унтраа"
+            | "зогсоо" | "гарга" | "шилж" | "ор" | "хар" | "харуул" | "жагсаа" | "шалга" | "унш"
+            | "нэгтгэ" | "нийлүүл" | "хай" | "хайгаад" | "хуул" | "копи" | "буулга" | "пэйст"
+            | "хэвлэ" | "принт" | "хадгал" | "шинэчлэ" | "соль" | "буцаа" | "хий" | "сонго"
+            | "байрлуул" | "жижигрүүл" | "томруул" | "хураа" | "дэлгэ" | "зэрэгцүүл" | "наа"
+            | "сэргээ" | "дар" | "бич" | "шив" | "зүс" | "тасла" | "гүйлгэ" | "скролл"
+            | "бод" | "тооц" | "чангал" | "сулла" | "багасга" | "нэм" | "бууруул" | "тоглуул"
+            | "эхлүүл" | "устга" | "илгээ" | "nee" | "haa" | "negtge" | "dar" | "guilge"
+            | "save" | "copy" | "paste" | "undo" | "redo" | "cut" | "print" | "refresh" | "reload"
+            | "mute" | "fullscreen" | "screenshot" | "open" | "close" | "minimize" | "maximize")
+            || matches!(first, "open" | "close" | "switch" | "launch" | "scroll" | "search" | "play"
+                | "merge" | "list" | "show" | "toggle" | "reopen" | "snap" | "minimize" | "maximize")
+    }
+    check(raw, phrases, 0)
+}
+
+#[test]
+fn command_only_rejects_conversation_and_unsupported_steps() {
+    for text in ["Сайн байна уу", "Цаг агаар ямар байна", "Хэдэн цаг болж байна",
+        "Би Chrome ашигладаг", "Энэ хавтас минийх", "Өчигдөр тооны машин авсан",
+        "Рэйни, надад үлгэр ярь", "битгий нээ", "Тооны машин яаж нээх вэ?",
+        "Chrome нээ дараа нь үлгэр ярь", "Хуулбар байгаа"] {
+        assert!(!desktop_command(text, &[]), "{text}");
+    }
+    for text in ["Рэйни, тооны машинаа нээ!", "toonii mashinaa nee", "Excel нэгтгэ",
+        "Chrome нээ", "дуу чангал", "тор 2 дээр дар", "хуул", "бич сайн байна"] {
+        assert!(desktop_command(text, &[]), "{text}");
+    }
+}

@@ -206,7 +206,49 @@ pub fn filter_local_wake_word(transcript: &str, require_wake_word: bool) -> Opti
     }
 }
 
+/// Robust levels from a short phrase with a quiet pause on either side.
+/// Only the threshold is retained. This is not speaker identification.
+pub fn calibration_threshold(mut levels: Vec<f32>) -> Result<f32, String> {
+    levels.retain(|x| x.is_finite() && *x >= 0.0);
+    if levels.len() < 18 {
+        return Err("Микрофоны дохио хүрэлцэхгүй байна.".into());
+    }
+    levels.sort_by(f32::total_cmp);
+    let floor = levels[levels.len() / 6];
+    let voice = levels[levels.len() * 4 / 5];
+    if voice < 0.006 || voice < floor * 2.5 || voice > 0.9 {
+        return Err("Чимээгүй орчинд түр завсарлаад тод хэлж дахин оролдоно уу.".into());
+    }
+    Ok((floor * 2.0).max(voice * 0.24).clamp(0.003, 0.06))
+}
+
+#[derive(Default)]
+struct SpeechGate {
+    noise: f32,
+    voiced: usize,
+}
+
+impl SpeechGate {
+    fn detect(&mut self, rms: f32, len: usize, base: f32, speaking: bool) -> bool {
+        let threshold = base.max(self.noise * 2.4);
+        let detected = rms >= threshold * if speaking { 0.72 } else { 1.0 };
+        if detected {
+            self.voiced += len;
+        } else if !speaking {
+            let alpha = 1.0 - (-(len as f32) / 8000.0).exp();
+            self.noise += (rms - self.noise) * alpha;
+        }
+        detected
+    }
+
+    fn finish(&mut self) -> bool {
+        // Ignore short clicks even when surrounded by long pre-roll and silence.
+        std::mem::take(&mut self.voiced) >= 1920
+    }
+}
+
 struct CaptureState {
+    gate: SpeechGate,
     last_emit: Instant,
     in_speech: bool,
     last_speech_at: Option<Instant>,
@@ -261,6 +303,7 @@ impl AudioCaptureHandle {
         let on_level = Arc::new(on_level);
         let on_segment = Arc::new(on_speech_segment);
         let state = Arc::new(Mutex::new(CaptureState {
+            gate: SpeechGate::default(),
             last_emit: Instant::now() - Duration::from_millis(100),
             in_speech: false,
             last_speech_at: None,
@@ -278,53 +321,48 @@ impl AudioCaptureHandle {
                     return;
                 }
                 let mono_16k = to_16khz_mono(mono_or_interleaved, channels, sample_rate);
-                let level = analyze_pcm_frame(&mono_16k, &vad);
-
-                if let Ok(mut st) = state.lock() {
-                    let now = Instant::now();
-                    if now.duration_since(st.last_emit) >= Duration::from_millis(50) {
-                        st.last_emit = now;
-                        on_level(level.clone());
+                let mut level = analyze_pcm_frame(&mono_16k, &vad);
+                let Ok(mut st) = state.lock() else { return };
+                let speaking = st.in_speech;
+                level.speech_detected = st.gate.detect(
+                    level.rms, mono_16k.len(), vad.speech_threshold_rms, speaking,
+                );
+                let now = Instant::now();
+                let emit = now.duration_since(st.last_emit) >= Duration::from_millis(50);
+                if emit {
+                    st.last_emit = now;
+                }
+                if level.speech_detected {
+                    if !speaking {
+                        st.in_speech = true;
+                        st.segment_16k = st.pre_roll.drain(..).collect();
                     }
-
-                    if level.speech_detected {
-                        if !st.in_speech {
-                            st.in_speech = true;
-                            // Prepend 400ms pre-roll so the first syllable is never clipped
-                            let pre: Vec<f32> = st.pre_roll.drain(..).collect(); st.segment_16k.extend_from_slice(&pre);
-                        }
-                        st.last_speech_at = Some(now);
-                        st.segment_16k.extend_from_slice(&mono_16k);
-                        // Cap segment at 15 seconds (240,000 samples @ 16kHz)
-                        if st.segment_16k.len() > 240_000 {
-                            let mut seg = std::mem::take(&mut st.segment_16k);
-                            st.in_speech = false;
-                            normalize_speech_pcm(&mut seg);
-                            on_segment(seg);
-                        }
-                    } else if st.in_speech {
-                        st.segment_16k.extend_from_slice(&mono_16k);
-                        if let Some(last) = st.last_speech_at {
-                            if now.duration_since(last)
-                                >= Duration::from_millis(vad.silence_hangover_ms)
-                            {
-                                let mut seg = std::mem::take(&mut st.segment_16k);
-                                st.in_speech = false;
-                                if seg.len() >= 3_200 {
-                                    normalize_speech_pcm(&mut seg);
-                                    on_segment(seg);
-                                }
-                            }
-                        }
-                    } else {
-                        // Maintain rolling 400ms pre-roll buffer while idle
-                        for &s in &mono_16k {
-                            if st.pre_roll.len() >= PRE_ROLL_SAMPLES {
-                                st.pre_roll.pop_front();
-                            }
-                            st.pre_roll.push_back(s);
+                    st.last_speech_at = Some(now);
+                }
+                let mut completed = None;
+                if st.in_speech {
+                    st.segment_16k.extend_from_slice(&mono_16k);
+                    let quiet = st.last_speech_at.is_some_and(|last|
+                        now.duration_since(last) >= Duration::from_millis(vad.silence_hangover_ms));
+                    if quiet || st.segment_16k.len() >= 240_000 {
+                        st.in_speech = false;
+                        let segment = std::mem::take(&mut st.segment_16k);
+                        if st.gate.finish() {
+                            completed = Some(segment);
                         }
                     }
+                } else {
+                    st.pre_roll.extend(mono_16k);
+                    let excess = st.pre_roll.len().saturating_sub(PRE_ROLL_SAMPLES);
+                    st.pre_roll.drain(..excess);
+                }
+                drop(st);
+                if emit {
+                    on_level(level);
+                }
+                if let Some(mut segment) = completed {
+                    normalize_speech_pcm(&mut segment);
+                    on_segment(segment);
                 }
             }
         };
@@ -448,5 +486,30 @@ mod tests {
         let mut noise = vec![0.001f32, -0.001f32, 0.001f32, -0.001f32];
         normalize_speech_pcm(&mut noise);
         assert!(noise[0].abs() < 0.002);
+    }
+}
+
+#[cfg(test)]
+mod adaptation_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_silent_and_constant_noise_samples() {
+        for sample in [vec![], vec![0.0; 40], vec![0.03; 40]] {
+            assert!(calibration_threshold(sample).is_err());
+        }
+        let levels = [vec![0.001; 20], vec![0.018; 20]].concat();
+        assert!(calibration_threshold(levels).unwrap() < 0.012);
+    }
+
+    #[test]
+    fn clicks_do_not_count_as_words() {
+        let mut gate = SpeechGate::default();
+        assert!(gate.detect(0.3, 160, 0.012, false));
+        assert!(!gate.finish());
+        assert!(gate.detect(0.02, 1600, 0.012, false));
+        assert!(gate.detect(0.01, 640, 0.012, true));
+        assert!(gate.finish());
+        assert!(!gate.finish());
     }
 }

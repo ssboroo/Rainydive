@@ -14,7 +14,7 @@ import { bridge } from "../lib/bridge";
 import type { ExcelMergeSummary, FileCategory, FileItem, UserFolders } from "../lib/types";
 
 interface ToolsWorkbenchProps {
-  onRunCommand: (cmd: string) => Promise<void>;
+  onRunCommand: (cmd: string) => Promise<string>;
 }
 
 const CATEGORIES: { id: FileCategory; label: string }[] = [
@@ -38,6 +38,8 @@ const GRID_CELLS = [
 ];
 
 export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) => {
+  const [running, setRunning] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const [folders, setFolders] = useState<UserFolders | null>(null);
   const [currentFolder, setCurrentFolder] = useState<string>("");
   const [folderInput, setFolderInput] = useState<string>("");
@@ -112,6 +114,28 @@ export const ToolsWorkbench: React.FC<ToolsWorkbenchProps> = ({ onRunCommand }) 
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
+      <section className="studio-surface p-4 rounded-2xl space-y-2">
+        <h2 className="text-sm font-semibold">Энгийн командууд</h2>
+        <p className="text-xs text-gray-600">Командаа хэлэх эсвэл товчийг дарж ажиллуулна уу.</p>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          {["Word нээ", "Excel нээ", "PowerPoint нээ", "YouTube нээ",
+            "Chrome нээ", "Gmail нээ", "Google нээ", "Facebook нээ",
+            "Баримт хай", "PDF файл хай", "Word файл хай", "Excel файл хай",
+            "Зураг хай", "Татсан хавтас нээ", "Баримтын хавтас нээ", "Ширээний хавтас нээ",
+            "Тооны машин нээ", "Тэмдэглэл нээ", "Зургийн самбар нээ", "Файл хөтөч нээ",
+            "Таск менежер нээ", "Дуу чангал", "Дуу багасга", "Дуу хаах горим соль"].map(label => (
+            <button key={label} type="button" disabled={running}
+              className="rounded-xl bg-blue-50 text-blue-800 hover:bg-blue-100 px-2 py-3 text-xs"
+              onClick={async () => {
+                setRunning(true);
+                try { setFeedback((await onRunCommand(label)) || ""); }
+                catch (error) { setFeedback(String(error)); }
+                finally { setRunning(false); }
+              }}>{label}</button>
+          ))}
+        </div>
+        <p role="status" className="text-xs">{feedback}</p>
+      </section>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* File Filter + Real Excel Merger */}
         <div className="lg:col-span-7 studio-surface rounded-2xl p-5 space-y-3.5">

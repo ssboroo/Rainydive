@@ -142,6 +142,24 @@ pub struct VoiceProfile {
     pub embedding_fingerprint: String,
 }
 
+impl VoiceProfile {
+    // Reuse the encrypted legacy field with a version prefix. Never interpret
+    // old timestamp placeholders as real microphone measurements.
+    pub fn mic_threshold(&self) -> Option<f32> {
+        let value = self.embedding_fingerprint.strip_prefix("mic-v1:")?.parse::<f32>().ok()?;
+        (0.003..=0.06).contains(&value).then_some(value)
+    }
+
+    pub fn add_mic_threshold(&mut self, sample: f32) {
+        let prev = self.mic_threshold();
+        let n = if prev.is_some() { self.samples_count.min(2) } else { 0 };
+        let avg = (prev.unwrap_or_default() * n as f32 + sample) / (n + 1) as f32;
+        self.embedding_fingerprint = format!("mic-v1:{}", avg.clamp(0.003, 0.06));
+        self.samples_count = n + 1;
+        self.calibrated = self.samples_count >= 3;
+    }
+}
+
 impl Default for VoiceProfile {
     fn default() -> Self {
         Self {
@@ -198,6 +216,20 @@ impl PersonalStore {
         Ok(())
     }
 
+    /// Merge a partial settings payload onto the currently saved settings.
+    /// Older UI saves omitted nested AI Brain / Telegram fields; without this,
+    /// those omitted objects deserialized as defaults and wiped Auto mode config.
+    pub fn merge_settings_payload(
+        &self,
+        incoming: serde_json::Value,
+    ) -> Result<AppSettings, PersonalError> {
+        let current = self.load_settings();
+        let mut merged = serde_json::to_value(&current)?;
+        merge_json_objects(&mut merged, incoming);
+        let settings: AppSettings = serde_json::from_value(merged)?;
+        Ok(settings)
+    }
+
     pub fn load_phrases(&self) -> Vec<CustomPhrase> {
         if let Ok(raw) = fs::read_to_string(self.phrases_path()) {
             if let Ok(list) = serde_json::from_str::<Vec<CustomPhrase>>(&raw) {
@@ -240,7 +272,11 @@ impl PersonalStore {
         }
         let raw = fs::read_to_string(&path)?;
         let (bytes, migrated) = unprotect_bytes(&raw)?;
-        let profile: VoiceProfile = serde_json::from_slice(&bytes)?;
+        let mut profile: VoiceProfile = serde_json::from_slice(&bytes)?;
+        if profile.mic_threshold().is_none() {
+            profile.samples_count = 0;
+            profile.calibrated = false;
+        }
         if migrated {
             let _ = self.save_voice_profile(&profile);
         }
@@ -257,6 +293,23 @@ impl PersonalStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+}
+
+fn merge_json_objects(base: &mut serde_json::Value, incoming: serde_json::Value) {
+    match (base, incoming) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(incoming_map)) => {
+            for (key, value) in incoming_map {
+                if let Some(existing) = base_map.get_mut(&key) {
+                    if existing.is_object() && value.is_object() {
+                        merge_json_objects(existing, value);
+                        continue;
+                    }
+                }
+                base_map.insert(key, value);
+            }
+        }
+        (base, incoming) => *base = incoming,
     }
 }
 
@@ -324,4 +377,39 @@ mod tests {
         assert!(!disk.contains("fp-secret-vector"));
         assert_eq!(store.load_voice_profile().unwrap().owner_name, "Бороо");
     }
+
+    #[test]
+    fn partial_settings_save_preserves_auto_brain_config() {
+        let dir = tempdir().unwrap();
+        let store = PersonalStore::new(dir.path());
+
+        let mut settings = store.load_settings();
+        settings.ai_brain.mode = crate::chat::AiBrainMode::Auto;
+        settings.ai_brain.ollama_model = "llama3.2:latest".into();
+        settings.ai_brain.auto_listen = true;
+        store.save_settings(&settings).unwrap();
+
+        let merged = store
+            .merge_settings_payload(serde_json::json!({
+                "mode": "cloud_agent",
+                "dry_run_default": true
+            }))
+            .unwrap();
+        assert_eq!(merged.mode, OperatingMode::CloudAgent);
+        assert!(merged.dry_run_default);
+        assert_eq!(merged.ai_brain.mode, crate::chat::AiBrainMode::Auto);
+        assert_eq!(merged.ai_brain.ollama_model, "llama3.2:latest");
+        assert!(merged.ai_brain.auto_listen);
+    }
+}
+
+#[test]
+fn calibration_uses_three_real_measurements() {
+    let mut profile = VoiceProfile::default();
+    profile.add_mic_threshold(0.006);
+    profile.add_mic_threshold(0.012);
+    assert!(!profile.calibrated);
+    profile.add_mic_threshold(0.009);
+    assert!(profile.calibrated);
+    assert!((profile.mic_threshold().unwrap() - 0.009).abs() < 0.00001);
 }
