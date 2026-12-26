@@ -3,6 +3,7 @@ use std::time::{Duration,Instant};
 
 #[derive(Default)]
 pub struct Session {
+    generation: Option<CancelToken>,
     until: Option<Instant>,
     excel: bool,
     choices: Vec<PathBuf>,
@@ -11,9 +12,10 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(&mut self,id:&str) {
+    pub fn start(&mut self,id:&str,token:&CancelToken) {
         *self=Self::default();
         if matches!(id,"microsoft-word"|"microsoft-excel") {
+            self.generation=Some(token.clone());
             self.excel=id=="microsoft-excel";
             self.touch();
         }
@@ -21,7 +23,7 @@ impl Session {
     fn touch(&mut self) { self.until=Some(Instant::now()+Duration::from_secs(900)); }
 
     pub fn run(&mut self,cmd:&Intent,token:&CancelToken)->Result<String,String>{
-        if self.until.is_none_or(|t| Instant::now()>=t) {
+        if self.generation.as_ref().is_none_or(CancelToken::is_cancelled) || self.until.is_none_or(|t| Instant::now()>=t) {
             *self=Self::default();
             return Err("Эхлээд Word эсвэл Excel нээнэ үү.".into());
         }
@@ -30,7 +32,7 @@ impl Session {
                 self.current=None;
                 self.term=None;
                 self.choices.clear();
-                self.choices=lookup(name,self.excel,token)?;
+                self.choices=lookup(&resolve_user_home(),name,self.excel,token)?;
                 if self.choices.is_empty(){return Err("Ийм нэртэй файл олдсонгүй.".into());}
                 if self.choices.len()>1 {
                     self.touch();
@@ -60,14 +62,18 @@ impl Session {
     }
 }
 
-fn lookup(name:&str,excel:bool,token:&CancelToken)->Result<Vec<PathBuf>,String>{
-    let home=resolve_user_home();
+fn lookup(home:&std::path::Path,name:&str,excel:bool,token:&CancelToken)->Result<Vec<PathBuf>,String>{
     let mut dirs=std::collections::VecDeque::from([home.join("Documents"),home.join("Desktop"),home.join("Downloads"),home.join("OneDrive").join("Documents"),home.join("OneDrive").join("Desktop")]);
     let mut found=Vec::new();
     let mut exact=Vec::new();
     let limit=Instant::now()+Duration::from_secs(4);
     let ext=if excel{"xlsx"}else{"docx"};
     while let Some(dir)=dirs.pop_front(){
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if !dir.symlink_metadata().is_ok_and(|m|m.file_attributes() & 1024 == 0){continue;}
+        }
         let Ok(files)=std::fs::read_dir(dir) else {continue};
         for entry in files.flatten(){
             if token.is_cancelled() || Instant::now()>limit {return Err("Хайлт зогслоо.".into());}
@@ -118,4 +124,49 @@ fn automate(path:&std::path::Path,excel:bool,term:Option<&str>,next:bool,token:&
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rainydive_core::EmergencyStop;
+    #[test]
+    fn interrupted_work_cannot_resume_after_stop_or_expiry(){
+        let stop=EmergencyStop::new();
+        let mut session=Session::default();
+        session.start("microsoft-word",&stop.token());
+        session.current=Some("example.docx".into());
+        stop.trigger();
+        stop.reset();
+        assert!(session.run(&Intent::OfficeNext,&stop.token()).is_err());
+        assert!(session.current.is_none());
+        session.start("microsoft-excel",&stop.token());
+        session.until=Some(Instant::now());
+        assert!(session.run(&Intent::OfficeNext,&stop.token()).is_err());
+        assert!(session.generation.is_none());
+    }
+    #[test]
+    fn local_matching_and_selection(){
+        let token=EmergencyStop::new().token();
+        let home=std::env::temp_dir().join(format!("rd-test-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let docs=home.join("Documents");
+        std::fs::create_dir_all(docs.join("2026")).unwrap();
+        for name in ["Тайлан.docx","Тайлан.xlsx","Тайлан.docm","Тайлан хуучин.docx","~$Тайлан.docx","Тайлан.docx.exe"] {
+            std::fs::write(docs.join(name),[]).unwrap();
+        }
+        assert_eq!(lookup(&home,"тайлан",false,&token).unwrap(),[docs.join("Тайлан.docx")]);
+        assert_eq!(lookup(&home,"тайлан",true,&token).unwrap(),[docs.join("Тайлан.xlsx")]);
+        std::fs::write(docs.join("2026/Тайлан.docx"),[]).unwrap();
+        assert_eq!(lookup(&home,"тайлан",false,&token).unwrap().len(),2);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn windows_office_script_parses(){
+    let result=std::process::Command::new("powershell.exe")
+        .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; [void][scriptblock]::Create($env:RD_TEST_SCRIPT)"])
+        .env("RD_TEST_SCRIPT",include_str!("office.ps1")).status().unwrap();
+    assert!(result.success());
 }

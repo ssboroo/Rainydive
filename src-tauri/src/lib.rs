@@ -698,7 +698,7 @@ fn execute_command(
 
         if !dry_run && action_error.is_none() && !token.is_cancelled() {
             if let Intent::OpenCatalogApp { app_id, .. } = &result.intent {
-                state.office.lock().unwrap().start(app_id);
+                state.office.lock().unwrap().start(app_id,&token);
             }
         }
     }

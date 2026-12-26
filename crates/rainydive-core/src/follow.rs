@@ -14,11 +14,11 @@ pub fn parse(input: &str) -> Option<Intent> {
     let clean = |v: &str| v.trim_matches([' ', '«','»','"', '“','”']).to_string();
     if let Some(q) = ["эндээс ","дотроос нь ","энэ файлаас ","энэ баримтаас ","үүнээс ","endees "].iter().find_map(|x| s.strip_prefix(x)) {
         let q = [" хайж"," олоод"," олж"," хайгаад"," хай"," ол"," ol"," hai"].iter().find_map(|x| q.strip_suffix(x))?;
-        let term = clean([" гэдэг үгийг"," гэдэг үг"," гэсэн үгийг"," гэсэн үг"," гэдгийг"," үгийг"," үг"," ug"].iter().find_map(|x| q.strip_suffix(x)).unwrap_or(q));
+        let term = clean([" гэсэн үгийг нь"," гэдэг үгийг"," гэдэг үг"," гэсэн үгийг"," гэсэн үг"," гэдгийг"," үгийг"," үг"," gedeg ug"," gesen ug"," ug"].iter().find_map(|x| q.strip_suffix(x)).unwrap_or(q));
         return (!term.is_empty() && term.len() <= 240).then_some(Intent::OfficeFind { term });
     }
     let q = [" олоод нээ"," олж нээ"," хайж нээ"," хайгаад нээ"," олж нээгээд"," нээгээд"," нээ"," olj nee"," nee"].iter().find_map(|x| s.strip_suffix(x))?;
-    let name = clean([" нэртэй файлыг"," нэртэй файл"," гэсэн файлыг"," гэдэг файлыг"," файлыг"," файл"," файлаа"," баримтыг"," баримт"," file"," failiig"]
+    let name = clean([" гэдэг нэртэй файлыг"," nertei file"," нэртэй файлыг"," нэртэй файл"," гэсэн файлыг"," гэдэг файлыг"," файлыг"," файл"," файлаа"," баримтыг"," баримт"," file"," failiig"]
         .iter().find_map(|x| q.strip_suffix(x))?);
     (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || " -_().".contains(c))).then_some(Intent::OfficeOpen { name })
 }
