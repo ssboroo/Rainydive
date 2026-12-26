@@ -36,5 +36,6 @@ fn bundled_speech_smoke() {
         println!("MN-SMOKE {text} | {heard} | {resolved} | accepted={allowed} correct={ok}");
     }
     println!("MN-SMOKE total={correct}/{} wrong_action={wrong}", prompts.len());
-    assert!(correct > 0, "No starter command recognised by bundled ASR");
+    assert_eq!(wrong, 0, "Misrouted command in bundled ASR regression set");
+    assert!(correct >= 5, "Bundled speech recognition regressed");
 }

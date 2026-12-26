@@ -14,7 +14,7 @@ const FORMS: &[(&str, &[&str])] = &[
     ("таск менежер нээ", &["таск менежер", "ажлын менежер", "task manager"]),
     ("explorer нээ", &["файл хөтөч", "файлын хөтөч", "файл эксплорер", "file explorer"]),
     ("word нээ", &["ворд", "вордоо", "майкрософт ворд", "word"]),
-    ("excel нээ", &["эксел", "эксэл", "эксель", "экселээ", "excel"]),
+    ("excel нээ", &["эксел", "эксэл", "эксель", "экселээ", "экссэйл", "эксэйл", "excel"]),
     ("powerpoint нээ", &["пауэр пойнт", "повер пойнт", "пауэрпойнт", "powerpoint"]),
     ("youtube нээ", &["ютуб", "ютүб", "юүтүүб", "ю түүб", "youtube"]),
     ("gmail нээ", &["жимэйл", "жи мэйл", "gmail"]),
@@ -93,6 +93,18 @@ pub fn resolve_desktop(raw: &str, phrases: &[CustomPhrase]) -> Option<String> {
         return Some(raw.trim().to_owned());
     }
     let base = [" өгөөч", " өг"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(text);
+    // Keep split ASR endings confined to known launch targets. No arbitrary lookup.
+    if let Some(app) = [" нь ээ"," нь гээ"," н ээ"," н э"," нь нээ"].iter().find_map(|x| base.strip_suffix(x)) {
+        return FORMS.iter().find(|(_, forms)| forms.contains(&app)).map(|(cmd,_)| (*cmd).into());
+    }
+    // Repair spurious boundaries only when the entire control phrase is identical.
+    let compact = base.replace(' ', "");
+    if let Some((cmd,_)) = CONTROLS.iter().find(|(_,forms)| forms.iter().any(|s| s.replace(' ', "") == compact)) {
+        return Some((*cmd).into());
+    }
+    // A subject and a finite verb are not a program name.
+    if base.split_whitespace().next().is_some_and(|s| matches!(s, "та"|"би"|"тэр"|"бид"|"чи"))
+        && (base.ends_with(" нээ") || base.ends_with(" ажиллуул")) { return None; }
     let target = [" нээ ээ", " нээ", " нэ", " нээгээч", " нээж", " нээгээд", " нээч", " нээгээрэй", " нээгээдэх", " асаач", " нээгээд өгөөч",
         " ажиллуул", " асаа", " nee", " ne", " open"]
         .iter().find_map(|s| base.strip_suffix(s));
@@ -122,6 +134,10 @@ mod tests {
     #[test]
     fn mongolian_recognition_variants() {
         for (heard, expected) in [
+            ("тооны машин нь гээ", "тооны машин нээ"),
+            ("экссэйл нь ээ", "excel нээ"),
+            ("ворд н ээ", "word нээ"),
+            ("дуу ч ангал", "дуу чангал"),
             ("Рэйни, тоони машин нэ!", "тооны машин нээ"),
             ("тооны машн нээ", "тооны машин нээ"),
             ("тооны машинаа нээгээд өг", "тооны машин нээ"),
@@ -136,7 +152,7 @@ mod tests {
             assert_eq!(cmd, expected, "{heard}");
             assert!(super::super::desktop_command(&cmd, &[]), "{cmd}");
         }
-        for raw in ["битгий кром нээ", "тооны машин яаж нээх вэ?", "хөтөч нээх үү?"] {
+        for raw in ["та л хөдөлж нээ","тэр нь ээ","битгий кром нээ", "тооны машин яаж нээх вэ?", "хөтөч нээх үү?"] {
             assert!(resolve_desktop(raw, &[]).is_none());
         }
         for raw in ["файл устг", "тэмдэглэл хаа", "бич тоони машин нэ", "тооны машин авлаа"] {
