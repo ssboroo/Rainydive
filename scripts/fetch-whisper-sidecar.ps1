@@ -16,6 +16,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+$PSDefaultParameterValues = @{
+    'Invoke-WebRequest:MaximumRetryCount' = 3
+    'Invoke-WebRequest:RetryIntervalSec' = 3
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $bundleRoot = Join-Path $repoRoot "src-tauri/sidecar-bundle"

@@ -11,11 +11,12 @@ Usage:
 """
 import argparse
 import hashlib
-import shutil
 import json
+import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import wave
@@ -25,7 +26,8 @@ import numpy as np
 from safetensors.numpy import load_file
 
 DEFAULT_REPO = "Blgn94/whisper-small-mn-v3"
-MEL_FILTERS_URL = "https://raw.githubusercontent.com/openai/whisper/86098128c0b4f24f0e2aa2994de830614b474227/whisper/assets/mel_filters.npz"
+MEL_FILTERS_URL = "https://raw.githubusercontent.com/openai/whisper/main/whisper/assets/mel_filters.npz"
+MEL_FILTERS_SHA256 = "7450ae70723a5ef9d341e3cee628c7cb0177f36ce42c44b7ed2bf3325f0f6d4c"
 
 CONV_MAP = {
     "self_attn.k_proj": "attn.key",
@@ -71,6 +73,21 @@ def download_file(url: str, dest: Path):
     if dest.is_file() and dest.stat().st_size > 0:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in range(4):
+        try:
+            return download_once(url, dest)
+        except urllib.error.HTTPError as err:
+            # A missing vocab.json requires tokenizer.json instead of a retry.
+            if err.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 3:
+                raise
+        print(f"Retrying {dest.name} after a transient download failure", flush=True)
+        time.sleep(2 ** (attempt + 1))
+
+
+def download_once(url: str, dest: Path):
     print(f"Downloading {url} -> {dest}", flush=True)
     req = urllib.request.Request(url, headers={"User-Agent": "rainydive-ggml-builder/2.1"})
     with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
@@ -79,7 +96,7 @@ def download_file(url: str, dest: Path):
             shutil.copyfileobj(resp, f, length=1024 * 1024)
             expected = resp.headers.get("Content-Length")
             if not f.tell() or (expected and f.tell() != int(expected)):
-                raise OSError(f"Incomplete download of {dest.name}")
+                raise ConnectionError(f"Incomplete download of {dest.name}")
         partial.replace(dest)
 
 
@@ -246,6 +263,8 @@ def main():
 
         mel_path = work / "mel_filters.npz"
         download_file(MEL_FILTERS_URL, mel_path)
+        if sha256_file(mel_path) != MEL_FILTERS_SHA256:
+            raise ValueError("Unexpected SHA-256 for Whisper mel_filters.npz")
 
         # Never leave a failed conversion in the installer resource directory.
         with tempfile.TemporaryDirectory(dir=out_path.parent) as staging:
