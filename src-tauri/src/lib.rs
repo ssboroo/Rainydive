@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rainydive_core::{
@@ -79,7 +79,8 @@ pub struct SharedState {
     pub selected_audio_device: Mutex<Option<String>>,
     pub capture: Mutex<Option<AudioCaptureHandle>>,
     pub tts: TtsSpeaker,
-    pub voice_tx: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
+    voice_epoch: AtomicUsize,
+    calibrating: AtomicBool,
     pub telegram_status: Mutex<TelegramStatus>,
     pub telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub chat_history: Mutex<ConversationHistory>,
@@ -133,7 +134,8 @@ impl SharedState {
             selected_audio_device: Mutex::new(None),
             capture: Mutex::new(None),
             tts,
-            voice_tx: Mutex::new(None),
+            voice_epoch: AtomicUsize::new(0),
+            calibrating: AtomicBool::new(false),
             telegram_status: Mutex::new(initial_tg),
             telegram_stop: Mutex::new(None),
             chat_history: Mutex::new(ConversationHistory::new()),
@@ -642,6 +644,7 @@ fn cancel_action(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalE
 
 #[tauri::command]
 fn trigger_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> JournalEntry {
+    state.voice_epoch.fetch_add(1, Ordering::SeqCst);
     *state.capture.lock().unwrap() = None;
     *state.listening.lock().unwrap() = false;
     *state.audio_level.lock().unwrap() = AudioLevel::default();
@@ -667,6 +670,7 @@ fn reset_emergency_stop(app: AppHandle, state: State<'_, Arc<SharedState>>) -> A
 struct VoiceTranscriptEvent {
     text: String,
     wake_matched: bool,
+    command: Option<String>,
     source: String,
 }
 
@@ -692,23 +696,22 @@ fn resolve_model_filename(models: &ModelManager, model: &OfflineSpeechModel) -> 
     models.resolve_active_model(preferred).map(|m| m.filename)
 }
 
-/// Start the background worker that turns completed VAD speech segments into commands.
-fn ensure_voice_worker(app: &AppHandle, state: &Arc<SharedState>) -> mpsc::Sender<Vec<f32>> {
-    let mut slot = state.voice_tx.lock().unwrap();
-    if let Some(tx) = slot.as_ref() {
-        return tx.clone();
-    }
-    let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let app_worker = app.clone();
-    let state_worker = Arc::clone(state);
-    let _ = std::thread::Builder::new()
-        .name("rainydive-voice".into())
-        .spawn(move || {
-            while let Ok(pcm) = rx.recv() {
-                process_speech_segment(&app_worker, &state_worker, pcm);
+// Each capture owns its sender. Closing the microphone disconnects the worker.
+// A rendezvous channel avoids replaying stale commands after long inference.
+fn voice_worker(app: &AppHandle, state: &Arc<SharedState>) -> mpsc::SyncSender<Vec<f32>> {
+    let epoch = state.voice_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(0);
+    let app = app.clone();
+    let weak = Arc::downgrade(state);
+    std::thread::spawn(move || {
+        while let Ok(pcm) = rx.recv() {
+            let Some(state) = weak.upgrade() else { break };
+            if state.voice_epoch.load(Ordering::SeqCst) != epoch {
+                break;
             }
-        });
-    *slot = Some(tx.clone());
+            process_speech_segment(&app, &state, pcm, epoch);
+        }
+    });
     tx
 }
 
@@ -718,7 +721,7 @@ fn finish_voice_turn(app: &AppHandle, state: &SharedState) {
 }
 
 /// End-to-end live voice loop for one completed 16 kHz mono speech segment.
-fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f32>) {
+fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f32>, epoch: usize) {
     if !*state.listening.lock().unwrap() || state.stop.is_stopped() || pcm.len() < 3_200 {
         return;
     }
@@ -825,12 +828,16 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         return;
     }
 
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || !*state.listening.lock().unwrap() {
+        return;
+    }
     let gated = OfflineSpeechRunner::gate_transcript(&raw_text, settings.wake_word_enabled);
     let _ = app.emit(
         "rainydive://transcript",
         VoiceTranscriptEvent {
             text: raw_text.clone(),
             wake_matched: gated.wake_word_matched,
+            command: gated.command_text.clone(),
             source,
         },
     );
@@ -843,6 +850,9 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         return;
     };
 
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || token.is_cancelled() {
+        return;
+    }
     emit_voice_state(app, "thinking");
     match run_hybrid_turn(&command, settings.tts_enabled, app, state) {
         Ok(chat_reply) => {
@@ -1584,6 +1594,9 @@ fn apply_listening(
     }
 
     if enabled {
+        if state.calibrating.load(Ordering::SeqCst) {
+            return state.snapshot();
+        }
         if *state.listening.lock().unwrap() && state.capture.lock().unwrap().is_some() {
             let snap = state.snapshot();
             emit_state(app, state);
@@ -1598,11 +1611,18 @@ fn apply_listening(
         let preferred = state.selected_audio_device.lock().unwrap().clone();
         let app_for_lvl = app.clone();
         let state_for_lvl = Arc::clone(state);
-        let voice_tx = ensure_voice_worker(app, state);
+        let voice_tx = voice_worker(app, state);
+        let mut vad = VadConfig::default();
+        let profile = state.personal.load_voice_profile().unwrap_or_default();
+        if profile.calibrated {
+            if let Some(value) = profile.mic_threshold() {
+                vad.speech_threshold_rms = value;
+            }
+        }
 
         match AudioCaptureHandle::start(
             preferred.as_deref(),
-            VadConfig::default(),
+            vad,
             move |level| {
                 if let Ok(mut guard) = state_for_lvl.audio_level.lock() {
                     *guard = level.clone();
@@ -1611,7 +1631,7 @@ fn apply_listening(
             },
             move |pcm_16k| {
                 // Hand the completed VAD segment to the voice worker; never block the audio thread.
-                let _ = voice_tx.send(pcm_16k);
+                let _ = voice_tx.try_send(pcm_16k);
             },
         ) {
             Ok(handle) => {
@@ -1623,11 +1643,13 @@ fn apply_listening(
             }
             Err(err) => {
                 *state.audio_status_mn.lock().unwrap() = err.to_string();
+                state.voice_epoch.fetch_add(1, Ordering::SeqCst);
                 *state.capture.lock().unwrap() = None;
                 *state.listening.lock().unwrap() = false;
             }
         }
     } else {
+        state.voice_epoch.fetch_add(1, Ordering::SeqCst);
         *state.capture.lock().unwrap() = None;
         *state.listening.lock().unwrap() = false;
         *state.audio_level.lock().unwrap() = AudioLevel::default();
@@ -1841,18 +1863,40 @@ fn save_voice_profile(
 }
 
 #[tauri::command]
-fn enroll_voice_sample(
+async fn enroll_voice_sample(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> Result<VoiceProfile, String> {
-    let mut profile = state.personal.load_voice_profile().unwrap_or_default();
-    profile.samples_count = profile.samples_count.saturating_add(1);
-    profile.calibrated = profile.samples_count >= 3;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    profile.embedding_fingerprint = format!("vp-{}-{:x}", profile.samples_count, stamp);
+    let state = Arc::clone(state.inner());
+    if state.calibrating.swap(true, Ordering::SeqCst) {
+        return Err("Дээж авч байна.".into());
+    }
+    let worker = Arc::clone(&state);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if *worker.listening.lock().unwrap() || worker.stop.is_stopped() {
+            return Err("Сонсох горимыг унтрааж, яаралтай зогсолтыг цуцална уу.".to_string());
+        }
+        let epoch = worker.voice_epoch.load(Ordering::SeqCst);
+        let device = worker.selected_audio_device.lock().unwrap().clone();
+        let (send, receive) = mpsc::sync_channel(80);
+        let capture = AudioCaptureHandle::start(
+            device.as_deref(), VadConfig::default(),
+            move |level| { let _ = send.try_send(level.rms); },
+            |_| {},
+        ).map_err(|e| e.to_string())?;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if worker.stop.is_stopped() || worker.voice_epoch.load(Ordering::SeqCst) != epoch {
+                return Err("Дээж авахыг зогсоолоо.".to_string());
+            }
+        }
+        drop(capture);
+        rainydive_windows::audio::calibration_threshold(receive.try_iter().collect())
+    }).await;
+    state.calibrating.store(false, Ordering::SeqCst);
+    let threshold = result.map_err(|e| e.to_string())??;
+    let mut profile = state.personal.load_voice_profile().map_err(|e| e.to_string())?;
+    profile.add_mic_threshold(threshold);
     state
         .personal
         .save_voice_profile(&profile)
@@ -2405,6 +2449,7 @@ pub fn run() {
                     "tray_pill" => focus_window_in_mode(app, "pill"),
                     "tray_settings" => focus_window_in_mode(app, "settings"),
                     "tray_stop" => {
+                        st_menu.voice_epoch.fetch_add(1, Ordering::SeqCst);
                         *st_menu.capture.lock().unwrap() = None;
                         *st_menu.listening.lock().unwrap() = false;
                         let entry = st_menu.engine.lock().unwrap().trigger_emergency_stop();
@@ -2437,6 +2482,7 @@ pub fn run() {
             let listener = HotkeyListener::start(
                 st_stop.stop.clone(),
                 Arc::new(move || {
+                    st_stop.voice_epoch.fetch_add(1, Ordering::SeqCst);
                     *st_stop.capture.lock().unwrap() = None;
                     *st_stop.listening.lock().unwrap() = false;
                     let entry = st_stop.engine.lock().unwrap().trigger_emergency_stop();
@@ -2537,4 +2583,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Rainydive v2");
 }
-

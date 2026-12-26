@@ -319,7 +319,20 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
-    for phrase in custom_phrases {
+    // Corrections take precedence over broad user shortcuts but only for
+    // the complete utterance. Keep negation checks above this point.
+    let exact = |text: &str| normalize_mn(text).trim_end_matches(['.', '!', '?', ',', '…', ' ']).to_owned();
+    let key = exact(&cleaned);
+    for phrase in custom_phrases.iter().filter(|p| p.enabled && p.id.starts_with("heard-")) {
+        if !key.is_empty() && exact(&phrase.trigger) == key && detect_risky_action(&cleaned).is_none() {
+            return Intent::CustomPhrase {
+                phrase_id: phrase.id.clone(),
+                name: phrase.name.clone(),
+                mapped_command: phrase.action_command.clone(),
+            };
+        }
+    }
+    for phrase in custom_phrases.iter().filter(|p| !p.id.starts_with("heard-")) {
         if !phrase.enabled {
             continue;
         }
@@ -338,6 +351,14 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
             action_summary: summary.to_string(),
             raw: raw.to_string(),
         };
+    }
+
+    if matches!(key.as_str(),
+        "toonii mashinaa nee" | "toonii mashin nee" | "tooni mashinaa nee" |
+        "тооны машинаа нээ" | "тооны машинаа нээгээч" | "тооны машин нээ ээ" |
+        "тооны машин нээж өгөөч" | "тоны машинаа нээ" | "тооны машин нэ")
+    {
+        return Intent::OpenApp { app: AppTarget::Calculator };
     }
 
     // Web search: "Google дээр ... хай", "YouTube дээр ... хай", "Хөтөч нээгээд ... хай"
@@ -1563,4 +1584,27 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
 
+    #[test]
+    fn latin_and_cyrillic_calculator_commands() {
+        for command in ["toonii mashinaa nee", "Рэйни, тооны машинаа нээ!"] {
+            assert_eq!(parse_command(command, &[]), Intent::OpenApp { app: AppTarget::Calculator });
+        }
+    }
+
+    #[test]
+    fn correction_respects_negation_and_sentence_boundaries() {
+        let mut phrases = [CustomPhrase {
+            id: "heard-1".into(), name: "Засвар".into(), enabled: true,
+            trigger: "тони мишин".into(), action_command: "тооны машин нээ".into(),
+        }];
+        assert!(matches!(parse_command("Рэйни, ТОНИ мишин.", &phrases), Intent::CustomPhrase { .. }));
+        assert!(!matches!(parse_command("тони мишин гэж хай", &phrases), Intent::CustomPhrase { .. }));
+        assert!(matches!(parse_command("битгий тони мишин", &phrases), Intent::Clarify { .. }));
+        phrases[0].enabled = false;
+        assert!(!matches!(parse_command("тони мишин", &phrases), Intent::CustomPhrase { .. }));
+    }
+}

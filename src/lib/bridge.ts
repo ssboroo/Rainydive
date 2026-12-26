@@ -1147,17 +1147,7 @@ export const bridge = {
 
   async enrollVoiceSample(): Promise<VoiceProfile> {
     if (isTauriRuntime()) return tauriInvoke("enroll_voice_sample");
-    const nextCount = simState.voice_profile.samples_count + 1;
-    simState = {
-      ...simState,
-      voice_profile: {
-        ...simState.voice_profile,
-        samples_count: nextCount,
-        calibrated: nextCount >= 3,
-        embedding_fingerprint: "sim-vp-" + nextCount,
-      },
-    };
-    return { ...simState.voice_profile };
+    throw new Error("Дээжийг Windows програм дээр авна уу.");
   },
 
   async resetVoiceProfile(): Promise<VoiceProfile> {
@@ -1461,4 +1451,3 @@ export const bridge = {
   },
   ...simAgent,
 };
-

@@ -214,6 +214,7 @@ export interface TelegramStatus {
 export type VoiceState = "idle" | "listening" | "transcribing" | "thinking" | "speaking";
 
 export interface TranscriptEvent {
+  command?: string | null;
   text: string;
   wake_matched: boolean;
   source: string;

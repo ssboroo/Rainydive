@@ -65,6 +65,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [phrases, setPhrases] = useState<CustomPhrase[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [heard, setHeard] = useState("");
   const [lastResult, setLastResult] = useState<string | null>(null);
   const [license, setLicense] = useState<LicenseStatusDto | null>(null);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
@@ -120,6 +121,7 @@ export const App: React.FC = () => {
 
     let unsubTranscript: (() => void) | undefined;
     void bridge.subscribeTranscript((ev) => {
+      setHeard(ev.command?.trim() ?? "");
       if (ev.text.trim()) setLastResult(ev.text);
     }).then((u) => {
       unsubTranscript = u;
@@ -420,6 +422,7 @@ export const App: React.FC = () => {
 
           {activeTab === "personal" && (
             <Personalization
+              heard={heard}
               state={state}
               settings={settings}
               phrases={phrases}
@@ -460,5 +463,3 @@ export const App: React.FC = () => {
     </div>
   );
 };
-
-

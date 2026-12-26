@@ -142,6 +142,24 @@ pub struct VoiceProfile {
     pub embedding_fingerprint: String,
 }
 
+impl VoiceProfile {
+    // Reuse the encrypted legacy field with a version prefix. Never interpret
+    // old timestamp placeholders as real microphone measurements.
+    pub fn mic_threshold(&self) -> Option<f32> {
+        let value = self.embedding_fingerprint.strip_prefix("mic-v1:")?.parse::<f32>().ok()?;
+        (0.003..=0.06).contains(&value).then_some(value)
+    }
+
+    pub fn add_mic_threshold(&mut self, sample: f32) {
+        let prev = self.mic_threshold();
+        let n = if prev.is_some() { self.samples_count.min(2) } else { 0 };
+        let avg = (prev.unwrap_or_default() * n as f32 + sample) / (n + 1) as f32;
+        self.embedding_fingerprint = format!("mic-v1:{}", avg.clamp(0.003, 0.06));
+        self.samples_count = n + 1;
+        self.calibrated = self.samples_count >= 3;
+    }
+}
+
 impl Default for VoiceProfile {
     fn default() -> Self {
         Self {
@@ -254,7 +272,11 @@ impl PersonalStore {
         }
         let raw = fs::read_to_string(&path)?;
         let (bytes, migrated) = unprotect_bytes(&raw)?;
-        let profile: VoiceProfile = serde_json::from_slice(&bytes)?;
+        let mut profile: VoiceProfile = serde_json::from_slice(&bytes)?;
+        if profile.mic_threshold().is_none() {
+            profile.samples_count = 0;
+            profile.calibrated = false;
+        }
         if migrated {
             let _ = self.save_voice_profile(&profile);
         }
@@ -379,4 +401,15 @@ mod tests {
         assert_eq!(merged.ai_brain.ollama_model, "llama3.2:latest");
         assert!(merged.ai_brain.auto_listen);
     }
+}
+
+#[test]
+fn calibration_uses_three_real_measurements() {
+    let mut profile = VoiceProfile::default();
+    profile.add_mic_threshold(0.006);
+    profile.add_mic_threshold(0.012);
+    assert!(!profile.calibrated);
+    profile.add_mic_threshold(0.009);
+    assert!(profile.calibrated);
+    assert!((profile.mic_threshold().unwrap() - 0.009).abs() < 0.00001);
 }

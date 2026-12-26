@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { AudioWaveform, CheckCircle2, Lock, Mic, Plus, RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
+import { buildCorrection } from "../lib/correction";
 import { bridge } from "../lib/bridge";
 import type { AppSettings, AppStateSnapshot, CustomPhrase } from "../lib/types";
 
 interface PersonalizationProps {
+  heard: string;
   state: AppStateSnapshot;
   settings: AppSettings;
   phrases: CustomPhrase[];
@@ -13,6 +15,7 @@ interface PersonalizationProps {
 }
 
 export const Personalization: React.FC<PersonalizationProps> = ({
+  heard,
   state,
   settings,
   phrases,
@@ -20,6 +23,26 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   onDeletePhrase,
   onSaveSettings,
 }) => {
+  const [draft, setDraft] = useState("");
+  const [correction, setCorrection] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const remember = async () => {
+    if (!draft || !correction.trim() || saving) return;
+    setSaving(true);
+    try {
+      await onSavePhrase(buildCorrection(phrases, draft, correction));
+      setNotice("Засварыг хадгаллаа. Дараагийн удаа энэ хэллэгийг бүтнээр нь танивал ашиглана.");
+      setDraft("");
+      setCorrection("");
+    } catch (error) {
+      setNotice(String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState("");
   const [action, setAction] = useState("");
@@ -64,17 +87,18 @@ export const Personalization: React.FC<PersonalizationProps> = ({
   const handleRecordSample = async () => {
     if (recordingSample) return;
     setRecordingSample(true);
-    setVoiceNote("«Рэйни, сайн байна уу» гэж тод хэлнэ үү... (2 сек)");
-    await new Promise((r) => setTimeout(r, 1800));
+    setVoiceNote("Түр завсарлаад «Рэйни, сайн байна уу» гэж хэлнэ үү. 3 секунд хэмжинэ.");
     try {
       const updated = await bridge.enrollVoiceSample();
       setSamplesCount(updated.samples_count);
       setCalibrated(updated.calibrated);
       setVoiceNote(
         updated.calibrated
-          ? "Таны хоолойн профайл бүрэн баталгаажлаа!"
+          ? "Микрофоны мэдрэмжийг тохирууллаа. Сонсох горимыг асаана уу."
           : `Дээж #${updated.samples_count} амжилттай бүртгэгдлээ (нийт 3 дээж хэрэгтэй)`
       );
+    } catch (error) {
+      setVoiceNote(String(error));
     } finally {
       setRecordingSample(false);
     }
@@ -98,6 +122,27 @@ export const Personalization: React.FC<PersonalizationProps> = ({
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#1764FF]" />
             <h2 className="text-sm font-semibold text-[#111827]">Миний хэллэг ({phrases.length})</h2>
+          </div>
+
+          <div className="rounded-xl bg-blue-50 p-3 text-xs space-y-2">
+            <strong>Сүүлд таньсан хэллэгийг засах</strong>
+            <p className="break-words">{draft || heard || "Микрофоноор команд хэлсний дараа энд харагдана."}</p>
+            {draft ? (
+              <div className="space-y-2">
+                <input className="w-full rounded-lg px-3 py-2" value={correction}
+                  onChange={(e) => setCorrection(e.target.value)}
+                  maxLength={160} placeholder="Зөв команд, жишээ нь тооны машин нээ" />
+                <p>Хэллэг болон зөв командыг энэ компьютерт хадгална.</p>
+                <button type="button" className="text-blue-700 mr-4" disabled={saving || !correction.trim()}
+                  onClick={() => void remember()}>Засварыг санах</button>
+                <button type="button" disabled={saving} onClick={() => { setDraft(""); setNotice(""); }}>Болих</button>
+              </div>
+            ) : heard && (
+              <button type="button" className="text-blue-700" onClick={() => {
+                setDraft(heard); setCorrection(""); setNotice("");
+              }}>Засах</button>
+            )}
+            <p role="status">{notice}</p>
           </div>
 
           <form onSubmit={(e) => void handleAdd(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -170,7 +215,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
             </div>
 
             <p className="text-[11.5px] text-[#8E8E93] leading-relaxed">
-              Өөрийн хоолойн 3 дээж бүртгэснээр өрөөнд өөр хүн «Рэйни» гэж дуудахад андуурч ажиллахаас сэргийлнэ.
+              Сонсох горимыг унтраагаад 3 удаа ярьж микрофоны мэдрэмжийг тохируулна. Дууны түвшний хэмжилтийг хадгална. Хүнийг хоолойгоор нь ялгахгүй.
             </p>
 
             {/* Owner name input + Save */}
