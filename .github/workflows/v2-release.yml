@@ -61,6 +61,24 @@ jobs:
           if ($model.Length -lt 100000000) { throw "Bundled Mongolian Whisper model too small: $($model.Length)" }
           Write-Host "Verified bundled Mongolian Whisper model: $($model.FullName) ($($model.Length) bytes)"
 
+      - name: Export Moonshine MN int8 ONNX pack and fetch Silero VAD
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers onnx onnxruntime huggingface_hub numpy sentencepiece
+          python scripts/export-moonshine-mn-onnx.py `
+            --model-dir models-src/moonshine-mn `
+            --out src-tauri/sidecar-bundle/models/moonshine-mn
+          python scripts/fetch-silero-vad.py --out src-tauri/sidecar-bundle/models/silero_vad.onnx
+          $enc = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/enc.int8.onnx"
+          $dec = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/dec.int8.onnx"
+          $tok = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/mn_bpe.model"
+          $vad = Get-Item "src-tauri/sidecar-bundle/models/silero_vad.onnx"
+          if ($enc.Length -lt 1000000 -or $dec.Length -lt 1000000) { throw "Moonshine ONNX files too small" }
+          if ($tok.Length -lt 10000) { throw "Moonshine tokenizer too small" }
+          if ($vad.Length -lt 100000) { throw "Silero VAD model too small" }
+
       - name: Build Windows installers (NSIS .exe + WiX .msi)
         uses: tauri-apps/tauri-action@v0
         env:

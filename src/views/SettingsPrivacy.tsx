@@ -578,18 +578,24 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold text-[#111827] shrink-0">{m.filename}</span>
+                      <span className="text-xs font-semibold text-[#111827] shrink-0">{m.name_mn}</span>
                       <span
                         className={
                           "text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0 " +
                           (m.experimental
                             ? "bg-amber-500/15 text-amber-700"
-                            : m.id === "whisper-small-mn"
+                            : m.id === "whisper-mn-finetuned"
                               ? "bg-[#1764FF]/10 text-[#1764FF]"
                               : "bg-[#111827]/[0.06] text-[#8E8E93]")
                         }
                       >
-                        {m.experimental ? "Тусгай" : m.id === "whisper-small-mn" ? "Зөвлөмж" : "Хурдан"}
+                        {m.id === "moonshine-mn"
+                          ? "Moonshine"
+                          : m.experimental
+                            ? "Тусгай"
+                            : m.id === "whisper-mn-finetuned"
+                              ? "Зөвлөмж"
+                              : "Нэмэлт"}
                       </span>
                       <span className="text-[10.5px] text-[#8E8E93] truncate">{m.note_mn}</span>
                     </div>
@@ -621,7 +627,11 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
                   ) : (
                     <span
                       className="text-[10.5px] font-medium px-2 py-0.5 rounded-lg bg-[#111827]/[0.06] text-[#8E8E93] shrink-0"
-                      title="models хавтас руу rainy-mn.bin файлыг хуулна уу"
+                      title={
+                        m.id === "moonshine-mn"
+                          ? "models/moonshine-mn хавтас руу enc.int8.onnx, dec.int8.onnx, mn_bpe.model хуулна уу"
+                          : "models хавтас руу rainy-mn.bin файлыг хуулна уу"
+                      }
                     >
                       Гараар
                     </span>

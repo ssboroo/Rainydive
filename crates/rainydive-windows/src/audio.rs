@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -8,6 +7,8 @@ use cpal::{SampleFormat, Stream};
 use rainydive_core::intent::strip_wake_word;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::silero_vad::{SpeechDetector, SpeechSegmenter};
 
 pub const WAVEFORM_BARS: usize = 24;
 /// 400ms pre-roll ring buffer @ 16 kHz mono so initial syllables before VAD triggers are preserved.
@@ -68,9 +69,7 @@ impl Default for VadConfig {
 /// Enumerate available microphone input devices without panicking on headless systems.
 pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
     let host = cpal::default_host();
-    let default_name = host
-        .default_input_device()
-        .and_then(|d| d.name().ok());
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
 
     let Ok(devices) = host.input_devices() else {
         return Vec::new();
@@ -208,10 +207,8 @@ pub fn filter_local_wake_word(transcript: &str, require_wake_word: bool) -> Opti
 
 struct CaptureState {
     last_emit: Instant,
-    in_speech: bool,
-    last_speech_at: Option<Instant>,
-    pre_roll: VecDeque<f32>,
-    segment_16k: Vec<f32>,
+    detector: SpeechDetector,
+    segmenter: SpeechSegmenter,
 }
 
 /// Live cpal microphone capture handle. Dropping the handle cleanly stops recording.
@@ -260,12 +257,12 @@ impl AudioCaptureHandle {
         let active_cb = Arc::clone(&active);
         let on_level = Arc::new(on_level);
         let on_segment = Arc::new(on_speech_segment);
+        let hangover_samples =
+            ((vad.silence_hangover_ms as usize).saturating_mul(16_000) / 1000).max(1);
         let state = Arc::new(Mutex::new(CaptureState {
             last_emit: Instant::now() - Duration::from_millis(100),
-            in_speech: false,
-            last_speech_at: None,
-            pre_roll: VecDeque::with_capacity(PRE_ROLL_SAMPLES + 1024),
-            segment_16k: Vec::new(),
+            detector: SpeechDetector::load_or_rms(vad.speech_threshold_rms),
+            segmenter: SpeechSegmenter::new(PRE_ROLL_SAMPLES, hangover_samples, 240_000, 3_200),
         }));
 
         let process_f32 = {
@@ -278,52 +275,20 @@ impl AudioCaptureHandle {
                     return;
                 }
                 let mono_16k = to_16khz_mono(mono_or_interleaved, channels, sample_rate);
-                let level = analyze_pcm_frame(&mono_16k, &vad);
+                let mut level = analyze_pcm_frame(&mono_16k, &vad);
 
                 if let Ok(mut st) = state.lock() {
+                    let speech = st.detector.push_and_detect(&mono_16k, level.rms);
+                    level.speech_detected = speech;
                     let now = Instant::now();
                     if now.duration_since(st.last_emit) >= Duration::from_millis(50) {
                         st.last_emit = now;
                         on_level(level.clone());
                     }
 
-                    if level.speech_detected {
-                        if !st.in_speech {
-                            st.in_speech = true;
-                            // Prepend 400ms pre-roll so the first syllable is never clipped
-                            let pre: Vec<f32> = st.pre_roll.drain(..).collect(); st.segment_16k.extend_from_slice(&pre);
-                        }
-                        st.last_speech_at = Some(now);
-                        st.segment_16k.extend_from_slice(&mono_16k);
-                        // Cap segment at 15 seconds (240,000 samples @ 16kHz)
-                        if st.segment_16k.len() > 240_000 {
-                            let mut seg = std::mem::take(&mut st.segment_16k);
-                            st.in_speech = false;
-                            normalize_speech_pcm(&mut seg);
-                            on_segment(seg);
-                        }
-                    } else if st.in_speech {
-                        st.segment_16k.extend_from_slice(&mono_16k);
-                        if let Some(last) = st.last_speech_at {
-                            if now.duration_since(last)
-                                >= Duration::from_millis(vad.silence_hangover_ms)
-                            {
-                                let mut seg = std::mem::take(&mut st.segment_16k);
-                                st.in_speech = false;
-                                if seg.len() >= 3_200 {
-                                    normalize_speech_pcm(&mut seg);
-                                    on_segment(seg);
-                                }
-                            }
-                        }
-                    } else {
-                        // Maintain rolling 400ms pre-roll buffer while idle
-                        for &s in &mono_16k {
-                            if st.pre_roll.len() >= PRE_ROLL_SAMPLES {
-                                st.pre_roll.pop_front();
-                            }
-                            st.pre_roll.push_back(s);
-                        }
+                    if let Some(mut seg) = st.segmenter.push(&mono_16k, speech) {
+                        normalize_speech_pcm(&mut seg);
+                        on_segment(seg);
                     }
                 }
             }

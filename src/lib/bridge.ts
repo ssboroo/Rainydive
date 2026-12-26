@@ -660,6 +660,18 @@ const simAgent = {
 // Browser preview only: simulated GGML catalog mirroring the Rust ModelManager.
 const previewModels: ModelInfo[] = [
   {
+    id: "whisper-mn-finetuned",
+    name_mn: "Whisper Монгол · Тусгай сургалттай (Зөвлөмж · Бэлэн)",
+    filename: "ggml-whisper-small-mn-q5_0.bin",
+    installed: true,
+    size_bytes: 167_000_000,
+    expected_sha256: "",
+    download_url: "",
+    experimental: false,
+    note_mn: "Монгол хэлэнд тусгайлан сургасан Blgn94/whisper-small-mn-v3 (Q5_0) · ~167 MB · суулгагчтай хамт бэлэн орсон",
+    path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\ggml-whisper-small-mn-q5_0.bin",
+  },
+  {
     id: "whisper-small-mn",
     name_mn: "Whisper Small · Монгол (Зөвлөмж)",
     filename: "ggml-small.bin",
@@ -695,10 +707,22 @@ const previewModels: ModelInfo[] = [
     note_mn: "Сонголтоор: models хавтас руу rainy-mn.bin хуулах эсвэл тусгай URL-аас татах",
     path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\rainy-mn.bin",
   },
+  {
+    id: "moonshine-mn",
+    name_mn: "Moonshine MN · ONNX (Сонголт)",
+    filename: "moonshine-mn/enc.int8.onnx",
+    installed: false,
+    size_bytes: 0,
+    expected_sha256: "a23510d1ccd07f7219758f14f32eca9b542e9af6c7c03f6e16c25d898dac4107",
+    download_url: "https://huggingface.co/orgilj/moonshine-mn/resolve/main/mn_bpe.model",
+    experimental: true,
+    note_mn: "orgilj/moonshine-mn · 48.7M · int8 ONNX encoder/decoder + mn_bpe.model · Whisper.cpp ашиглахгүй",
+    path: "%LOCALAPPDATA%\\RainyStudio\\Rainydive\\models\\moonshine-mn",
+  },
 ];
 
 function previewEngineStatus(): SpeechEngineStatus {
-  const order = ["rainy-mn-custom", "whisper-small-mn", "whisper-tiny-mn"];
+  const order = ["rainy-mn-custom", "whisper-mn-finetuned", "whisper-small-mn", "whisper-tiny-mn"];
   const active = order.map((id) => previewModels.find((m) => m.id === id && m.installed)).find(Boolean);
   return {
     ready: false,

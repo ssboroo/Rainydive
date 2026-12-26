@@ -40,3 +40,9 @@ fi
 chmod +x "$DEST_DIR/rainydive-speech"
 "$DEST_DIR/rainydive-speech" --help >/dev/null
 echo "Installed ${DEST_DIR}/rainydive-speech (whisper.cpp ${TAG})"
+
+MODELS_DIR="${RAINYDIVE_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rainydive/models}"
+mkdir -p "$MODELS_DIR"
+python3 "$(dirname "$0")/fetch-silero-vad.py" --out "$MODELS_DIR/silero_vad.onnx" || {
+  echo "Silero VAD download skipped; Rainydive will fall back to RMS speech detection." >&2
+}

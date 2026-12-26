@@ -7,7 +7,7 @@
 - **Десктоп бүрхүүл:** Tauri v2 (`src-tauri`)
 - **Цөм хөдөлгүүр:** Rust Workspace (`rust-version = "1.88"`, түгжигдсэн `Cargo.lock`)
   - `crates/rainydive-core` — Платформоос үл хамаарах цэвэр цөм (Монгол команд задлагч, Excel нэгтгэгч, Ухаалаг Агент, DPAPI нууцлалын сан, Cloud клиент, Хувийн тохиргоо)
-  - `crates/rainydive-windows` — Windows-ийн native удирдлага (Single-instance named mutex, `Ctrl+Alt+Pause` глобал яаралтай зогсоох товч, `SendInput` монгол диктовка/хулгана, цонх удирдлага, 3×3 дуут тор, аудио VAD/сэрээх үг шүүлт)
+  - `crates/rainydive-windows` — Windows-ийн native удирдлага (Single-instance named mutex, `Ctrl+Alt+Pause` глобал яаралтай зогсоох товч, `SendInput` монгол диктовка/хулгана, цонх удирдлага, 3×3 дуут тор, Silero/RMS VAD, Moonshine ONNX STT, RAINY Хоолой TTS)
   - `src-tauri` — Tauri v2 комманд ба real-time event гүүр (`rainydive://state`, `rainydive://audio-level`, `rainydive://journal`)
 - **Интерфэйс:** React 19 + TypeScript + Vite + Tailwind CSS + Lucide Icons
 

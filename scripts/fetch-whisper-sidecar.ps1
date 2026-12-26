@@ -88,6 +88,18 @@ try {
     Copy-Item $ortDll.FullName (Join-Path $OutDir "onnxruntime.dll")
     Write-Host "Staged onnxruntime.dll ($((Get-Item (Join-Path $OutDir 'onnxruntime.dll')).Length) bytes)"
 
+    # --- 2b. Silero VAD ONNX (optional at runtime; RMS fallback if missing) ---
+    $modelsDir = Join-Path $bundleRoot "models"
+    New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
+    $vadOut = Join-Path $modelsDir "silero_vad.onnx"
+    $vadUrl = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
+    $vadSha = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+    Write-Host "Downloading $vadUrl"
+    Invoke-WebRequest -Uri $vadUrl -OutFile $vadOut -UseBasicParsing
+    $vadActual = (Get-FileHash -Algorithm SHA256 -Path $vadOut).Hash.ToLower()
+    if ($vadActual -ne $vadSha) { throw "Silero VAD SHA-256 mismatch (expected $vadSha, got $vadActual)" }
+    Write-Host "Staged Silero VAD ($((Get-Item $vadOut).Length) bytes)"
+
     # --- 3. Chimege Sonur lightweight offline Mongolian ONNX TTS voice (female1_80, ~3.2 MB) ---
     $sonurUrl = "https://sonur.chimege.com/files/c15_tts_library.zip"
     $sonurZip = Join-Path $work "c15_tts_library.zip"
