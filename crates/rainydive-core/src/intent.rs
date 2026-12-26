@@ -1,3 +1,5 @@
+mod near;
+pub use near::resolve_desktop;
 use serde::{Deserialize, Serialize};
 
 use crate::personal::CustomPhrase;

@@ -247,6 +247,8 @@ fn execute_command(
     state.license.ensure_allowed()?;
     let settings = state.personal.load_settings();
     let phrases = state.personal.load_phrases();
+    let resolved = rainydive_core::intent::resolve_desktop(command, &phrases).ok_or_else(String::new)?;
+    let command = resolved.as_str();
     if !rainydive_core::intent::desktop_command(command, &phrases) {
         return Err(String::new());
     }
@@ -842,7 +844,12 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         finish_voice_turn(app, state);
         return;
     };
-    if !rainydive_core::intent::desktop_command(&command, &state.personal.load_phrases()) {
+    let phrases = state.personal.load_phrases();
+    let Some(resolved) = rainydive_core::intent::resolve_desktop(&command, &phrases) else {
+        finish_voice_turn(app, state);
+        return;
+    };
+    if !rainydive_core::intent::desktop_command(&resolved, &phrases) {
         finish_voice_turn(app, state);
         return;
     }
@@ -852,7 +859,11 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     let _ = app.emit(
         "rainydive://transcript",
         VoiceTranscriptEvent {
-            text: raw_text,
+            text: if resolved != command {
+                format!("{} → {}", raw_text, resolved)
+            } else {
+                raw_text
+            },
             wake_matched: gated.wake_word_matched,
             command: Some(command.clone()),
             source,
