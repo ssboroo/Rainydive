@@ -8,6 +8,12 @@ This is a cleaned, reproducible version of the legacy setup/export.py flow:
   4. Dynamically quantize MatMul/Gemm weights to int8.
   5. Copy the custom SentencePiece tokenizer (`mn_bpe.model`, vocab 2003).
 
+PyTorch 2.9+ defaults `torch.onnx.export` to the dynamo exporter, which needs
+the `onnxscript` package. PyTorch 2.16 removed TorchScript tracing, and current
+Transformers Moonshine decoder graphs use `aten::diff`, which the legacy
+exporter cannot lower. Prefer dynamo + `dynamic_shapes`, and keep a
+`dynamo=False` fallback for older environments.
+
 End users never need Python: Rainydive loads the exported files with `ort`.
 """
 
@@ -15,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import shutil
 import sys
 from pathlib import Path
@@ -35,7 +42,7 @@ def download_checkpoint(dest: Path) -> None:
     from huggingface_hub import snapshot_download
 
     dest.mkdir(parents=True, exist_ok=True)
-    snapshot_download(repo_id=REPO_ID, local_dir=str(dest), local_dir_use_symlinks=False)
+    snapshot_download(repo_id=REPO_ID, local_dir=str(dest))
 
 
 def patch_rotary() -> None:
@@ -57,6 +64,95 @@ def patch_rotary() -> None:
         return apply(q), apply(k)
 
     mm.apply_rotary_pos_emb = rotary
+
+
+def _forward_arg_names(module) -> list[str]:
+    return [
+        name
+        for name in inspect.signature(module.forward).parameters
+        if name != "self"
+    ]
+
+
+def _dynamo_dynamic_shapes(module, input_names, axes) -> dict:
+    from torch.export import Dim
+
+    shapes: dict[str, dict[int, object]] = {}
+    for arg_name, onnx_name in zip(_forward_arg_names(module), input_names):
+        spec = axes.get(onnx_name)
+        if not spec:
+            continue
+        shapes[arg_name] = {
+            int(axis): Dim(str(dim_name), min=1) for axis, dim_name in spec.items()
+        }
+    return shapes
+
+
+def _save_onnx_program(program, dest: Path) -> None:
+    if dest.is_file() and dest.stat().st_size > 0:
+        return
+    if program is None:
+        raise RuntimeError(f"ONNX export did not write {dest}")
+    save = getattr(program, "save", None)
+    if save is None:
+        raise RuntimeError(f"ONNX export returned {type(program)!r} without saving {dest}")
+    try:
+        save(str(dest), external_data=False)
+    except TypeError:
+        save(str(dest))
+    if not dest.is_file() or dest.stat().st_size == 0:
+        raise RuntimeError(f"ONNX export did not write {dest}")
+
+
+def export_onnx(module, args, dest: Path, input_names, axes) -> None:
+    import torch
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()
+
+    dynamo_kwargs = dict(
+        input_names=input_names,
+        output_names=["out"],
+        opset_version=18,
+        dynamo=True,
+        external_data=False,
+        dynamic_shapes=_dynamo_dynamic_shapes(module, input_names, axes),
+    )
+    try:
+        program = torch.onnx.export(module, args, str(dest), **dynamo_kwargs)
+        _save_onnx_program(program, dest)
+        print(f"Exported {dest.name} with the dynamo ONNX exporter")
+        return
+    except Exception as dynamo_error:
+        print(f"Dynamo ONNX export failed ({dynamo_error}); trying legacy exporter")
+        if dest.exists():
+            dest.unlink()
+
+    try:
+        torch.onnx.export(
+            module,
+            args,
+            str(dest),
+            input_names=input_names,
+            output_names=["out"],
+            dynamic_axes=axes,
+            opset_version=17,
+            dynamo=False,
+        )
+    except TypeError:
+        torch.onnx.export(
+            module,
+            args,
+            str(dest),
+            input_names=input_names,
+            output_names=["out"],
+            dynamic_axes=axes,
+            opset_version=17,
+        )
+    if not dest.is_file() or dest.stat().st_size == 0:
+        raise RuntimeError(f"Legacy ONNX export did not write {dest}")
+    print(f"Exported {dest.name} with the legacy TorchScript ONNX exporter")
 
 
 def export_pack(model_dir: Path, out_dir: Path) -> None:
@@ -102,15 +198,7 @@ def export_pack(model_dir: Path, out_dir: Path) -> None:
     def export(name: str, module: torch.nn.Module, args, input_names, axes) -> Path:
         fp32 = out_dir / f"{name}.fp32.onnx"
         int8 = out_dir / f"{name}.int8.onnx"
-        torch.onnx.export(
-            module,
-            args,
-            str(fp32),
-            input_names=input_names,
-            output_names=["out"],
-            dynamic_axes=axes,
-            opset_version=17,
-        )
+        export_onnx(module, args, fp32, input_names, axes)
         quantize_dynamic(
             str(fp32),
             str(int8),
@@ -118,6 +206,8 @@ def export_pack(model_dir: Path, out_dir: Path) -> None:
             op_types_to_quantize=["MatMul", "Gemm"],
         )
         fp32.unlink(missing_ok=True)
+        sidecar = Path(str(fp32) + ".data")
+        sidecar.unlink(missing_ok=True)
         return int8
 
     with torch.no_grad():
@@ -147,6 +237,12 @@ def export_pack(model_dir: Path, out_dir: Path) -> None:
 
     encoder_sess = ort.InferenceSession(str(out_dir / "enc.int8.onnx"), providers=["CPUExecutionProvider"])
     decoder_sess = ort.InferenceSession(str(out_dir / "dec.int8.onnx"), providers=["CPUExecutionProvider"])
+    encoder_inputs = {item.name for item in encoder_sess.get_inputs()}
+    decoder_inputs = {item.name for item in decoder_sess.get_inputs()}
+    if encoder_inputs != {"audio"}:
+        raise SystemExit(f"Unexpected encoder inputs: {sorted(encoder_inputs)}")
+    if decoder_inputs != {"ids", "memory"}:
+        raise SystemExit(f"Unexpected decoder inputs: {sorted(decoder_inputs)}")
     for samples in (24_000, 48_000):
         encoded = encoder_sess.run(None, {"audio": np.zeros((1, samples), np.float32)})[0]
         for length in (1, 2, 8):

@@ -99,6 +99,7 @@ npx @tauri-apps/cli@latest build --bundles nsis,msi
   1. `whisper.cpp b5907` Windows sidecar + `onnxruntime.dll` + `RAINY Хоолой` загваруудыг татаж шалгана.
   2. `Blgn94/whisper-small-mn-v3` загварыг `scripts/build-mongolian-whisper-ggml.py`-ээр GGML Q5_0 болгон хөрвүүлж багцална.
   3. Windows `.exe` (NSIS), `.msi` (WiX) суулгагчид болон `SHA256SUMS.txt` файлыг бүтээж artifact болгон хадгална.
+  4. `release_tag` өгсөн бол тухайн tag-ийн GitHub Release-ийг үүсгэж (эсвэл шинэчилж) суулгагчдыг нийтэлнэ. `agent.rainy.studio` татах товч энэ хамгийн сүүлийн release-ийг авна.
 - **Tag Release:** `git tag v2.4.0 && git push origin v2.4.0` хийхэд GitHub Release дээр автоматаар нийтэлнэ.
 
 ---

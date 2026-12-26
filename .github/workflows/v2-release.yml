@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v2.1.0). Used only for artifact naming."
+        description: "Optional release tag (e.g. v2.4.0). When set, publishes a GitHub Release so agent.rainy.studio can download the latest installers."
         required: false
         type: string
 
@@ -33,6 +33,31 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Resolve release tag
+        id: release
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          $tag = ""
+          if ($env:REF.StartsWith("refs/tags/v2.")) {
+            $tag = $env:REF_NAME
+          } elseif ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $tag = "$($env:INPUT_TAG)".Trim()
+          }
+          if ($tag -and $tag -notmatch '^v2\.[0-9A-Za-z._-]+$') {
+            throw "Release tag must look like v2.4.0, got '$tag'"
+          }
+          $publish = [bool]$tag
+          $prerelease = $publish -and $tag.Contains("-")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          "publish=$($publish.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          "prerelease=$($prerelease.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host "Release tag='$tag' publish=$publish prerelease=$prerelease"
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -50,13 +75,16 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
           python -m pip install numpy safetensors
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install Whisper conversion dependencies" }
           New-Item -ItemType Directory -Force -Path "src-tauri/sidecar-bundle/models" | Out-Null
           python scripts/build-mongolian-whisper-ggml.py `
             --repo Blgn94/whisper-small-mn-v3 `
             --out src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin `
             --quantize-bin src-tauri/sidecar-bundle/tools/whisper-quantize.exe `
             --quantize-type q5_0
+          if ($LASTEXITCODE -ne 0) { throw "Mongolian Whisper GGML conversion failed" }
           $model = Get-Item "src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin"
           if ($model.Length -lt 100000000) { throw "Bundled Mongolian Whisper model too small: $($model.Length)" }
           Write-Host "Verified bundled Mongolian Whisper model: $($model.FullName) ($($model.Length) bytes)"
@@ -65,12 +93,17 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install transformers onnx onnxruntime huggingface_hub numpy sentencepiece
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install CPU PyTorch" }
+          python -m pip install transformers onnx onnxruntime onnxscript huggingface_hub numpy sentencepiece
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install Moonshine ONNX export dependencies" }
           python scripts/export-moonshine-mn-onnx.py `
             --model-dir models-src/moonshine-mn `
             --out src-tauri/sidecar-bundle/models/moonshine-mn
+          if ($LASTEXITCODE -ne 0) { throw "Moonshine MN ONNX export failed" }
           python scripts/fetch-silero-vad.py --out src-tauri/sidecar-bundle/models/silero_vad.onnx
+          if ($LASTEXITCODE -ne 0) { throw "Silero VAD download failed" }
           $enc = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/enc.int8.onnx"
           $dec = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/dec.int8.onnx"
           $tok = Get-Item "src-tauri/sidecar-bundle/models/moonshine-mn/mn_bpe.model"
@@ -85,11 +118,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --bundles nsis,msi --config src-tauri/tauri.release.conf.json
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v2.') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v2.') && format('RAINYDIVE {0}', github.ref_name) || '' }}
-          releaseBody: "RAINYDIVE v2 — RAINY STUDIO (Apache-2.0). Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101"
-          releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
@@ -111,13 +139,61 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rainydive-windows-installers-${{ inputs.release_tag || github.ref_name }}
+          name: rainydive-windows-installers-${{ steps.release.outputs.tag || github.ref_name }}
           path: release-assets/*
           if-no-files-found: error
 
-      - name: Attach SHA256SUMS.txt to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v2.')
+      - name: Publish GitHub Release
+        if: steps.release.outputs.publish == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" "release-assets/SHA256SUMS.txt" --clobber
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $notes = @"
+          RAINYDIVE $tag — RAINY STUDIO (Apache-2.0). Windows суулгагч (.exe NSIS, .msi WiX). Холбоо барих: business@rainy.studio / 90220101
+          "@
+          $notes | Set-Content -Encoding utf8 release-assets/RELEASE_NOTES.txt
+          $assets = @(
+            Get-ChildItem -Path "release-assets" -File |
+              Where-Object { $_.Extension -in ".exe", ".msi" -or $_.Name -eq "SHA256SUMS.txt" } |
+              ForEach-Object { $_.FullName }
+          )
+          if ($assets.Count -lt 3) { throw "Expected NSIS .exe, WiX .msi, and SHA256SUMS.txt release assets." }
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $editArgs = @(
+              "release", "edit", $tag,
+              "--repo", $env:GITHUB_REPOSITORY,
+              "--title", "RAINYDIVE $tag",
+              "--notes-file", "release-assets/RELEASE_NOTES.txt",
+              "--draft=false"
+            )
+            if ($env:PRERELEASE -eq "true") {
+              $editArgs += "--prerelease"
+            } else {
+              $editArgs += "--prerelease=false"
+            }
+            gh @editArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update GitHub Release $tag" }
+          } else {
+            $createArgs = @(
+              "release", "create", $tag,
+              "--repo", $env:GITHUB_REPOSITORY,
+              "--target", $env:GITHUB_SHA,
+              "--title", "RAINYDIVE $tag",
+              "--notes-file", "release-assets/RELEASE_NOTES.txt"
+            )
+            if ($env:PRERELEASE -eq "true") {
+              $createArgs += "--prerelease"
+            }
+            gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release $tag" }
+          }
+
+          gh release upload $tag @assets --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload GitHub Release assets for $tag" }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY
