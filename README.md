@@ -6,7 +6,30 @@
 
 `npm ci`, `npm run typecheck`, `npm run build` дарааллаар веб интерфэйсийг шалгана. Windows дээр Rust болон Tauri-ийн хамаарлуудтай орчинд `cargo test --workspace --locked`, дараа нь `cargo check --workspace --locked` ажиллуулна.
 
-[Windows багцын тохиргоо](.github/workflows/v2-release.yml) нь `scripts/fetch-whisper-sidecar.ps1` болон `scripts/build-mongolian-whisper-ggml.py` файлыг дууддаг. Эдгээр файл a5bb63be хувилбарт байхгүй. Офлайн яриаг баталгаажуулахын өмнө багц үүсгэх алхмыг сэргээж, микрофоноос команд гүйцэтгэх хүртэл туршина.
+`cargo test` ажиллахад `src-tauri/build.rs` нь дутуу PNG болон Windows ICO дүрсийг автоматаар үүсгэнэ. Тестэд Whisper загвар татах шаардлагагүй.
+
+## Windows-д зориулсан офлайн Whisper багц
+
+[Багц үүсгэх дарааллыг](.github/workflows/v2-release.yml) Windows x64 дээр давтахдаа төслийн үндсэн хавтаснаас PowerShell 7, Python 3.11 ашиглана. Багцыг бэлтгэх үед интернет хэрэгтэй.
+
+```powershell
+pwsh -File scripts/fetch-whisper-sidecar.ps1
+if ($LASTEXITCODE) { throw "Whisper татаж чадсангүй" }
+python -m pip install numpy==2.4.6 safetensors==0.8.0
+if ($LASTEXITCODE) { throw "Python сангуудыг суулгаж чадсангүй" }
+$bundle = "src-tauri/sidecar-bundle"
+python scripts/build-mongolian-whisper-ggml.py `
+  --repo Blgn94/whisper-small-mn-v3 `
+  --out "$bundle/models/ggml-whisper-small-mn-q5_0.bin" `
+  --quantize-bin "$bundle/tools/whisper-quantize.exe" `
+  --quantize-type q5_0 `
+  --verify-cli "$bundle/bin/rainydive-speech.exe"
+if ($LASTEXITCODE) { throw "Whisper загварын шалгалт амжилтгүй" }
+```
+
+`--verify-cli` нь үүссэн загварыг ачаалж, 16 кГц-ийн нэг секунд чимээгүй WAV файлыг `mn` хэлээр боловсруулж шалгана. Бодит яриа таних чанар болон микрофоноос команд гүйцэтгэх ажиллагааг тусад нь туршина.
+
+[Tauri-ийн багцын тохиргоо](src-tauri/tauri.release.conf.json) нь `bin/`, `models/`, `tts/` хавтсыг суулгагчид оруулна. `tools/` зөвхөн багц бэлтгэхэд хэрэглэгдэнэ. Програмын `2.0.0-alpha.1` хувилбарыг WiX-д `2.0.0.1` гэж тохируулсан тул хувилбар ахиулахдаа хамт шинэчилнэ.
 
 ## Үндсэн хэсгүүд
 

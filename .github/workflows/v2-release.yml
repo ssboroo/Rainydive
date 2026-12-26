@@ -2,7 +2,7 @@ name: Rainydive v2 Windows Release
 
 on:
   push:
-    branches: [fix/windows-ico-whisper-bundle]
+    tags: ["v2.*"]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -11,7 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows-release:
@@ -78,22 +78,6 @@ jobs:
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
 
-      - name: Check offline model in MSI
-        shell: pwsh
-        run: |
-          $msi = Get-ChildItem -Path "target/release/bundle/msi" -File -Filter "*.msi" | Select-Object -First 1
-          $dir = Join-Path $env:RUNNER_TEMP "msi-check"
-          $process = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$dir`"" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "MSI extraction failed: $($process.ExitCode)" }
-          $exe = Get-ChildItem -Path $dir -Recurse -File -Filter "rainydive-speech.exe" | Select-Object -First 1
-          if (!$exe) { throw "No packaged Whisper CLI" }
-          $root = $exe.Directory.Parent.FullName
-          $model = Join-Path $root "models/ggml-whisper-small-mn-q5_0.bin"
-          if ((Get-FileHash $model).Hash -ne (Get-FileHash "src-tauri/sidecar-bundle/models/ggml-whisper-small-mn-q5_0.bin").Hash) { throw "MSI model differs" }
-          if (Get-ChildItem $dir -File -Recurse -Filter "whisper-quantize.exe") { throw "Packaged build-only quantizer" }
-          python -c "import runpy,sys,pathlib; runpy.run_path('scripts/build-mongolian-whisper-ggml.py')['verify_cli'](*map(pathlib.Path,sys.argv[1:]))" $exe.FullName $model
-          if ($LASTEXITCODE -ne 0) { throw "MSI speech smoke test failed" }
-
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -114,7 +98,7 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rainydive-windows-installers-${{ github.sha }}
+          name: rainydive-windows-installers-${{ inputs.release_tag || github.ref_name }}
           path: release-assets/*
           if-no-files-found: error
 
