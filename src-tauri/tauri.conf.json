@@ -51,7 +51,14 @@
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/nsis-header.bmp",
-        "sidebarImage": "icons/nsis-sidebar.bmp"
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "languages": [
+          "Mongolian"
+        ],
+        "customLanguageFiles": {
+          "Mongolian": "installer/Mongolian.nsh"
+        },
+        "installerHooks": "installer/font.nsh"
       },
       "wix": {
         "language": "en-US",
