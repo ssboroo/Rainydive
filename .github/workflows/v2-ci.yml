@@ -54,4 +54,4 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo check --workspace --locked
       - name: Compile Unicode Mongolian NSIS installer
-        run: npm run tauri -- build --debug --bundles nsis
+        run: npx --yes @tauri-apps/cli@2 build --debug --bundles nsis
