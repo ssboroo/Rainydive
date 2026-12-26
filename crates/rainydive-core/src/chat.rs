@@ -222,6 +222,45 @@ pub fn parse_ollama_tags(val: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Pick a usable Ollama model: keep the configured name when it is installed,
+/// otherwise fall back to the first installed model so Auto mode still replies.
+pub fn resolve_ollama_model(configured: &str, installed: &[String]) -> Option<String> {
+    let configured = configured.trim();
+    if installed.is_empty() {
+        return if configured.is_empty() {
+            None
+        } else {
+            Some(configured.to_string())
+        };
+    }
+    if !configured.is_empty() {
+        if let Some(exact) = installed.iter().find(|m| m.as_str() == configured) {
+            return Some(exact.clone());
+        }
+        let prefix = format!("{configured}:");
+        if let Some(tagged) = installed.iter().find(|m| m.starts_with(&prefix)) {
+            return Some(tagged.clone());
+        }
+        if let Some(base) = configured.split(':').next() {
+            if let Some(found) = installed.iter().find(|m| {
+                m.as_str() == base || m.starts_with(&format!("{base}:"))
+            }) {
+                return Some(found.clone());
+            }
+        }
+    }
+    installed.first().cloned()
+}
+
+/// One Cloud AI endpoint Auto / Cloud-only routing can try.
+#[derive(Debug, Clone)]
+pub struct CloudChatTarget {
+    pub preset: CloudAiPreset,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+}
+
 /// Probe local Ollama server `/api/tags` and return installed model names.
 pub fn list_ollama_models(ollama_url: &str) -> Result<Vec<String>, String> {
     let base = ollama_url.trim().trim_end_matches('/');
@@ -370,6 +409,39 @@ pub fn local_mongolian_fallback(user_text: &str) -> String {
     "Чөлөөтэй ярилцахын тулд Тохиргооны RAINY AI Тархи хэсэгт Cloud AI API түлхүүр эсвэл офлайн Ollama загвараа холбоно уу.".to_string()
 }
 
+fn try_cloud_targets(
+    targets: &[CloudChatTarget],
+    history: &[ChatMessage],
+    user_text: &str,
+) -> Result<(String, String), String> {
+    let mut last_err = "Cloud AI түлхүүр тохируулагдаагүй байна.".to_string();
+    for target in targets {
+        let key = target.api_key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        match call_cloud_chat(&target.base_url, &target.model, key, history, user_text) {
+            Ok(reply) => {
+                return Ok((reply, format!("Cloud AI ({})", target.preset.label())));
+            }
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+fn try_ollama_reply(
+    config: &AiBrainConfig,
+    history: &[ChatMessage],
+    user_text: &str,
+) -> Result<(String, String), String> {
+    let installed = list_ollama_models(&config.ollama_url)?;
+    let model = resolve_ollama_model(&config.ollama_model, &installed)
+        .ok_or_else(|| "Ollama загвар олдсонгүй".to_string())?;
+    let reply = call_ollama_chat(&config.ollama_url, &model, history, user_text)?;
+    Ok((reply, format!("Ollama ({model})")))
+}
+
 /// Route a conversational turn according to `AiBrainConfig.mode`.
 pub fn generate_brain_reply(
     config: &AiBrainConfig,
@@ -377,47 +449,54 @@ pub fn generate_brain_reply(
     history: &[ChatMessage],
     user_text: &str,
 ) -> (String, String, bool) {
-    let has_key = cloud_api_key.map(|k| !k.trim().is_empty()).unwrap_or(false);
+    let targets = cloud_api_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|key| {
+            vec![CloudChatTarget {
+                preset: config.cloud_preset,
+                base_url: config.cloud_base_url.clone(),
+                model: config.cloud_model.clone(),
+                api_key: key.to_string(),
+            }]
+        })
+        .unwrap_or_default();
+    generate_brain_reply_with_targets(config, &targets, history, user_text)
+}
+
+/// Route a conversational turn, allowing Auto mode to try every available Cloud key.
+pub fn generate_brain_reply_with_targets(
+    config: &AiBrainConfig,
+    cloud_targets: &[CloudChatTarget],
+    history: &[ChatMessage],
+    user_text: &str,
+) -> (String, String, bool) {
     match config.mode {
-        AiBrainMode::CloudOnly => {
-            if let Some(key) = cloud_api_key.filter(|k| !k.trim().is_empty()) {
-                match call_cloud_chat(&config.cloud_base_url, &config.cloud_model, key, history, user_text) {
-                    Ok(reply) => return (reply, format!("Cloud AI ({})", config.cloud_preset.label()), false),
-                    Err(err) => return (format!("Cloud AI хариу өгч чадсангүй: {err}"), "Алдаа".into(), true),
-                }
+        AiBrainMode::CloudOnly => match try_cloud_targets(cloud_targets, history, user_text) {
+            Ok((reply, provider)) => (reply, provider, false),
+            Err(err) if cloud_targets.iter().any(|t| !t.api_key.trim().is_empty()) => {
+                (format!("Cloud AI хариу өгч чадсангүй: {err}"), "Алдаа".into(), true)
             }
-            (
+            Err(_) => (
                 "Cloud AI түлхүүр тохируулагдаагүй байна. Тохиргооны RAINY AI Тархи хэсэгт API түлхүүрээ оруулна уу.".into(),
                 "Офлайн нөөц".into(),
                 true,
-            )
-        }
-        AiBrainMode::OllamaOnly => {
-            match call_ollama_chat(&config.ollama_url, &config.ollama_model, history, user_text) {
-                Ok(reply) => (reply, format!("Ollama ({})", config.ollama_model), false),
-                Err(_) => (
-                    "Офлайн Ollama сервер олдсонгүй. Ollama-г асаагаад Тохиргооноос загвараа сонгоно уу.".into(),
-                    "Офлайн нөөц".into(),
-                    true,
-                ),
-            }
-        }
+            ),
+        },
+        AiBrainMode::OllamaOnly => match try_ollama_reply(config, history, user_text) {
+            Ok((reply, provider)) => (reply, provider, false),
+            Err(_) => (
+                "Офлайн Ollama сервер олдсонгүй. Ollama-г асаагаад Тохиргооноос загвараа сонгоно уу.".into(),
+                "Офлайн нөөц".into(),
+                true,
+            ),
+        },
         AiBrainMode::Auto => {
-            if has_key {
-                if let Some(key) = cloud_api_key {
-                    if let Ok(reply) = call_cloud_chat(
-                        &config.cloud_base_url,
-                        &config.cloud_model,
-                        key,
-                        history,
-                        user_text,
-                    ) {
-                        return (reply, format!("Cloud AI ({})", config.cloud_preset.label()), false);
-                    }
-                }
+            if let Ok((reply, provider)) = try_cloud_targets(cloud_targets, history, user_text) {
+                return (reply, provider, false);
             }
-            if let Ok(reply) = call_ollama_chat(&config.ollama_url, &config.ollama_model, history, user_text) {
-                return (reply, format!("Ollama ({})", config.ollama_model), false);
+            if let Ok((reply, provider)) = try_ollama_reply(config, history, user_text) {
+                return (reply, provider, false);
             }
             (local_mongolian_fallback(user_text), "RAINY Офлайн".into(), true)
         }
@@ -466,5 +545,44 @@ mod tests {
     fn local_fallback_handles_mongolian_greetings() {
         let r = local_mongolian_fallback("Сайн байна уу");
         assert!(r.contains("RAINY"));
+    }
+
+    #[test]
+    fn resolve_ollama_model_prefers_configured_then_installed() {
+        let installed = vec!["llama3.2:latest".into(), "qwen2.5:7b".into()];
+        assert_eq!(
+            resolve_ollama_model("qwen2.5:7b", &installed).as_deref(),
+            Some("qwen2.5:7b")
+        );
+        assert_eq!(
+            resolve_ollama_model("qwen2.5", &installed).as_deref(),
+            Some("qwen2.5:7b")
+        );
+        assert_eq!(
+            resolve_ollama_model("missing-model", &installed).as_deref(),
+            Some("llama3.2:latest")
+        );
+        assert_eq!(resolve_ollama_model("qwen2.5:7b", &[]).as_deref(), Some("qwen2.5:7b"));
+    }
+
+    #[test]
+    fn auto_mode_falls_back_locally_when_cloud_and_ollama_are_unavailable() {
+        let config = AiBrainConfig {
+            mode: AiBrainMode::Auto,
+            ollama_url: "http://127.0.0.1:1".into(),
+            ..Default::default()
+        };
+        let (reply, provider, fallback) =
+            generate_brain_reply(&config, None, &[], "Сайн байна уу");
+        assert!(fallback);
+        assert_eq!(provider, "RAINY Офлайн");
+        assert!(reply.contains("RAINY"));
+    }
+
+    #[test]
+    fn auto_mode_default_is_enabled() {
+        let config = AiBrainConfig::default();
+        assert_eq!(config.mode, AiBrainMode::Auto);
+        assert!(config.auto_listen);
     }
 }

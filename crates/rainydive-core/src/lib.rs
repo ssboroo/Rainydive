@@ -40,9 +40,10 @@ pub use telegram::{
 };
 
 pub use chat::{
-    call_cloud_chat, call_ollama_chat, generate_brain_reply, list_ollama_models,
-    local_mongolian_fallback, sanitize_for_speech, AiBrainConfig, AiBrainMode, AiBrainStatus,
-    ChatMessage, ChatReply, CloudAiPreset, ConversationHistory, RAINY_SYSTEM_PROMPT_MN,
+    call_cloud_chat, call_ollama_chat, generate_brain_reply, generate_brain_reply_with_targets,
+    list_ollama_models, local_mongolian_fallback, resolve_ollama_model, sanitize_for_speech,
+    AiBrainConfig, AiBrainMode, AiBrainStatus, ChatMessage, ChatReply, CloudAiPreset,
+    CloudChatTarget, ConversationHistory, RAINY_SYSTEM_PROMPT_MN,
 };
 
 

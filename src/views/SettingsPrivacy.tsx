@@ -196,29 +196,40 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
     }
   };
 
-  const handleSaveAiBrain = async () => {
+  const persistAiBrain = async (overrides?: {
+    mode?: AiBrainMode;
+    autoListen?: boolean;
+  }) => {
     setAiBusy(true);
     setAiNote(null);
     try {
       const updated = await bridge.saveAiBrainConfig({
-        mode: aiMode,
+        mode: overrides?.mode ?? aiMode,
         cloudPreset: aiPreset,
         cloudBaseUrl: aiBaseUrl,
         cloudModel: aiCloudModel,
         cloudApiKey: aiKeyInput.trim() || null,
         ollamaUrl,
         ollamaModel,
-        autoListen: aiAutoListen,
+        autoListen: overrides?.autoListen ?? aiAutoListen,
       });
       setAiStatus(updated);
+      setAiMode(updated.mode);
+      setAiAutoListen(updated.auto_listen);
       setOllamaModels(updated.ollama_models);
       setAiKeyInput("");
       setAiNote("RAINY AI Тархи тохиргоо шифрлэн хадгаллаа");
+      return updated;
     } catch (e) {
       setAiNote(e instanceof Error ? e.message : String(e));
+      return null;
     } finally {
       setAiBusy(false);
     }
+  };
+
+  const handleSaveAiBrain = async () => {
+    await persistAiBrain();
   };
 
   const handleSaveTelegram = async (overrideEnabled?: boolean) => {
@@ -837,7 +848,11 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             <button
               key={m}
               type="button"
-              onClick={() => setAiMode(m)}
+              disabled={aiBusy}
+              onClick={() => {
+                setAiMode(m);
+                void persistAiBrain({ mode: m });
+              }}
               className={
                 "h-7 rounded-xl text-[11px] font-semibold border transition " +
                 (aiMode === m
@@ -849,6 +864,37 @@ export const SettingsPrivacy: React.FC<SettingsPrivacyProps> = ({
             </button>
           ))}
         </div>
+
+        <button
+          type="button"
+          disabled={aiBusy}
+          onClick={() => {
+            const next = !aiAutoListen;
+            setAiAutoListen(next);
+            void persistAiBrain({ autoListen: next });
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#F5F7FA] border border-[#111827]/[0.06] text-left"
+        >
+          <div>
+            <div className="text-[11px] font-semibold text-[#111827]">Автомат сонсох горим</div>
+            <div className="text-[10.5px] text-[#8E8E93]">
+              Апп нээгдэхэд микрофоныг автоматаар асааж, яриаг шууд танина
+            </div>
+          </div>
+          <span
+            className={
+              "relative inline-flex h-5 w-9 shrink-0 rounded-full transition " +
+              (aiAutoListen ? "bg-[#1764FF]" : "bg-[#111827]/15")
+            }
+          >
+            <span
+              className={
+                "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition " +
+                (aiAutoListen ? "left-4" : "left-0.5")
+              }
+            />
+          </span>
+        </button>
 
         {/* Cloud AI API */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
