@@ -173,8 +173,12 @@ export const App: React.FC = () => {
   };
 
   const handleRunCommand = async (cmd: string) => {
-    const res = await bridge.runCommand(cmd);
-    setLastResult(res.message_mn);
+    try {
+      const res = await bridge.runCommand(cmd);
+      setLastResult(res.message_mn);
+    } catch (error) {
+      setLastResult(String(error) || null);
+    }
     await refreshAll();
   };
 
@@ -209,7 +213,7 @@ export const App: React.FC = () => {
     return (
       <div
         className={`h-screen w-screen flex items-center justify-center ${
-          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+          inTauri ? "bg-transparent" : "rainy-canvas p-2"
         }`}
       >
         <LicenseGate
@@ -227,9 +231,10 @@ export const App: React.FC = () => {
     return (
       <div
         className={`h-screen w-screen flex items-center justify-center ${
-          inTauri ? "bg-transparent" : "rainy-canvas p-6"
+          inTauri ? "bg-transparent" : "rainy-canvas p-2"
         }`}
       >
+        <div className="w-full h-full max-w-[480px] max-h-[560px]">
         <MainCard
           state={state}
           lastResult={lastResult}
@@ -279,6 +284,7 @@ export const App: React.FC = () => {
           onboardingOpen={onboardingOpen}
           onOnboardingFinish={() => setOnboardingOpen(false)}
         />
+        </div>
       </div>
     );
   }
@@ -287,7 +293,7 @@ export const App: React.FC = () => {
   return (
     <div
       className={`h-screen w-screen flex items-center justify-center ${
-        inTauri ? "bg-transparent" : "rainy-canvas p-6"
+        inTauri ? "bg-transparent" : "rainy-canvas p-2"
       }`}
     >
       <div

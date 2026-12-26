@@ -12,8 +12,8 @@ use rainydive_core::{
     detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
     authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
     AuthDecision, TelegramStatus,
-    generate_brain_reply_with_targets, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
-    ChatMessage, ChatReply, CloudAiPreset, CloudChatTarget, ConversationHistory,
+    list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
+    CloudAiPreset, CloudChatTarget,
     catalog_dtos, fetch_live_weather_mn, find_catalog_app, find_catalog_app_by_id,
     CatalogAppDto, HotkeyAction,
 };
@@ -83,7 +83,6 @@ pub struct SharedState {
     calibrating: AtomicBool,
     pub telegram_status: Mutex<TelegramStatus>,
     pub telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
-    pub chat_history: Mutex<ConversationHistory>,
     _hotkey: Mutex<Option<HotkeyListener>>,
     _single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
@@ -138,7 +137,6 @@ impl SharedState {
             calibrating: AtomicBool::new(false),
             telegram_status: Mutex::new(initial_tg),
             telegram_stop: Mutex::new(None),
-            chat_history: Mutex::new(ConversationHistory::new()),
             _hotkey: Mutex::new(None),
             _single_instance: Mutex::new(None),
         }
@@ -189,6 +187,11 @@ fn focus_window_in_mode(app: &AppHandle, mode: &str) {
             "settings" => LogicalSize::new(960.0, 640.0),
             _ => LogicalSize::new(380.0, 420.0),
         };
+        let _ = window.set_min_size(Some(if mode == "pill" {
+            LogicalSize::new(320.0, 60.0)
+        } else {
+            LogicalSize::new(320.0, 360.0)
+        }));
         let _ = window.set_size(Size::Logical(size));
         let _ = window.unminimize();
         let _ = window.show();
@@ -244,6 +247,9 @@ fn execute_command(
     state.license.ensure_allowed()?;
     let settings = state.personal.load_settings();
     let phrases = state.personal.load_phrases();
+    if !rainydive_core::intent::desktop_command(command, &phrases) {
+        return Err(String::new());
+    }
     let mut result = {
         let mut engine = state.engine.lock().unwrap();
         engine.submit_command(command, &settings.mode, &phrases)
@@ -832,38 +838,38 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
         return;
     }
     let gated = OfflineSpeechRunner::gate_with_name(&raw_text, settings.wake_word_enabled, &settings.wake_word);
-    let _ = app.emit(
-        "rainydive://transcript",
-        VoiceTranscriptEvent {
-            text: raw_text.clone(),
-            wake_matched: gated.wake_word_matched,
-            command: gated.command_text.clone(),
-            source,
-        },
-    );
-
-    let Some(command) = gated.command_text.filter(|c| !c.trim().is_empty()) else {
-        if settings.wake_word_enabled && !gated.wake_word_matched && !raw_text.is_empty() {
-            set_audio_status(app, state, &format!("«{}» гэж дуудаад командаа хэлнэ үү.", settings.wake_word));
-        }
+    let Some(command) = gated.command_text else {
         finish_voice_turn(app, state);
         return;
     };
-
+    if !rainydive_core::intent::desktop_command(&command, &state.personal.load_phrases()) {
+        finish_voice_turn(app, state);
+        return;
+    }
     if state.voice_epoch.load(Ordering::SeqCst) != epoch || token.is_cancelled() {
         return;
     }
+    let _ = app.emit(
+        "rainydive://transcript",
+        VoiceTranscriptEvent {
+            text: raw_text,
+            wake_matched: gated.wake_word_matched,
+            command: Some(command.clone()),
+            source,
+        },
+    );
     emit_voice_state(app, "thinking");
-    match run_hybrid_turn(&command, settings.tts_enabled, app, state) {
-        Ok(chat_reply) => {
-            set_audio_status(app, state, &chat_reply.assistant_message.text);
-        }
-        Err(err) => {
-            set_audio_status(app, state, &err);
-            if settings.tts_enabled {
-                state.tts.speak("Уучлаарай, командыг гүйцэтгэж чадсангүй.", &token);
+    match execute_command(&command, app, state) {
+        Ok(result) => {
+            set_audio_status(app, state, &result.message_mn);
+            if settings.tts_enabled && !token.is_cancelled() && result.executed_offline
+                && state.voice_epoch.load(Ordering::SeqCst) == epoch {
+                emit_voice_state(app, "speaking");
+                state.tts.speak(&result.message_mn, &token);
             }
         }
+        Err(err) if !err.is_empty() => set_audio_status(app, state, &err),
+        Err(_) => {}
     }
     finish_voice_turn(app, state);
 }
@@ -1028,79 +1034,6 @@ fn should_auto_listen(state: &SharedState) -> bool {
     state.personal.load_settings().ai_brain.auto_listen || cli_requests_hands_free()
 }
 
-fn is_conversational_intent(intent: &Intent, raw: &str) -> bool {
-    match intent {
-        Intent::Clarify { reason_mn, .. } => {
-            // Keep explicit negation safety guard as non-chat
-            !reason_mn.contains("Үгүйсгэсэн")
-        }
-        Intent::AgentPlan { steps_hint, .. } => {
-            // Single-chunk general sentences without explicit multi-step markers go to AI Brain
-            steps_hint.len() <= 1 && !raw.to_lowercase().contains("нээгээд")
-        }
-        _ => false,
-    }
-}
-
-/// Smart hybrid pipeline: executes concrete desktop/system commands end-to-end,
-/// or routes conversational Mongolian turns to the RAINY Dual-Brain (Cloud AI + Ollama),
-/// speaking replies aloud via RAINY Хоолой when TTS is enabled.
-fn run_hybrid_turn(
-    text: &str,
-    speak: bool,
-    app: &AppHandle,
-    state: &SharedState,
-) -> Result<ChatReply, String> {
-    let clean = text.trim();
-    if clean.is_empty() {
-        return Err("Хоосон мессеж байна.".into());
-    }
-    let settings = state.personal.load_settings();
-    let phrases = state.personal.load_phrases();
-    let parsed = rainydive_core::parse_command(clean, &phrases);
-
-    let (reply_text, provider, used_fallback, executed_action) =
-        if !is_conversational_intent(&parsed, clean) {
-            let res = execute_command(clean, app, state)?;
-            (res.message_mn, "RAINY Үйлдэл".to_string(), false, true)
-        } else {
-            let history_snapshot = state.chat_history.lock().unwrap().messages().to_vec();
-            let cloud_targets = resolve_ai_chat_targets(state, &settings.ai_brain);
-            let (reply, prov, fb) = generate_brain_reply_with_targets(
-                &settings.ai_brain,
-                &cloud_targets,
-                &history_snapshot,
-                clean,
-            );
-            (reply, prov, fb, false)
-        };
-
-    let (user_msg, assistant_msg) = {
-        let mut hist = state.chat_history.lock().unwrap();
-        let u = hist.push_user(clean);
-        let a = hist.push_assistant(&reply_text, &provider);
-        (u, a)
-    };
-
-    let out = ChatReply {
-        user_message: user_msg,
-        assistant_message: assistant_msg.clone(),
-        provider,
-        used_fallback,
-        executed_action,
-    };
-
-    let _ = app.emit("rainydive://chat-reply", &out);
-
-    if speak && settings.tts_enabled && !state.stop.is_stopped() {
-        let tok = state.stop.token();
-        emit_voice_state(app, "speaking");
-        state.tts.speak(&assistant_msg.text, &tok);
-    }
-
-    Ok(out)
-}
-
 #[tauri::command]
 async fn get_ai_brain_status(state: State<'_, Arc<SharedState>>) -> Result<AiBrainStatus, String> {
     let st = Arc::clone(&state);
@@ -1213,32 +1146,6 @@ async fn save_ai_brain_config(
     })
     .await
     .map_err(|e| format!("AI тохиргоо хадгалах алдаа: {e}"))?
-}
-
-#[tauri::command]
-async fn send_chat_message(
-    text: String,
-    speak: Option<bool>,
-    app: AppHandle,
-    state: State<'_, Arc<SharedState>>,
-) -> Result<ChatReply, String> {
-    state.license.ensure_allowed()?;
-    let st = Arc::clone(&state);
-    let app_clone = app.clone();
-    let should_speak = speak.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || run_hybrid_turn(&text, should_speak, &app_clone, &st))
-        .await
-        .map_err(|e| format!("Ярианы алдаа: {e}"))?
-}
-
-#[tauri::command]
-fn get_chat_history(state: State<'_, Arc<SharedState>>) -> Vec<ChatMessage> {
-    state.chat_history.lock().unwrap().messages().to_vec()
-}
-
-#[tauri::command]
-fn clear_chat_history(state: State<'_, Arc<SharedState>>) {
-    state.chat_history.lock().unwrap().clear();
 }
 
 // ============================================================================
@@ -2063,6 +1970,8 @@ fn set_window_mode(window: WebviewWindow, mode: String) -> Result<(), String> {
         "settings" => LogicalSize::new(960.0, 640.0),
         other => return Err(format!("Тодорхойгүй цонхны горим: {}", other)),
     };
+    let minimum = if mode == "pill" { 60.0 } else { 360.0 };
+    window.set_min_size(Some(LogicalSize::new(320.0, minimum))).map_err(|e| e.to_string())?;
     window
         .set_size(Size::Logical(size))
         .map_err(|e| e.to_string())?;
@@ -2568,9 +2477,6 @@ pub fn run() {
             get_ai_brain_status,
             probe_ollama_models,
             save_ai_brain_config,
-            send_chat_message,
-            get_chat_history,
-            clear_chat_history,
             get_telegram_status,
             save_telegram_config,
             test_telegram_message,

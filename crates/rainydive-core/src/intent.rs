@@ -1608,3 +1608,78 @@ mod correction_tests {
         assert!(!matches!(parse_command("тони мишин", &phrases), Intent::CustomPhrase { .. }));
     }
 }
+
+// The desktop command parser also recognises nouns inside ordinary sentences.
+// Require an explicit instruction before permitting dispatch from user input.
+pub fn desktop_command(raw: &str, phrases: &[CustomPhrase]) -> bool {
+    fn check(raw: &str, phrases: &[CustomPhrase], depth: u8) -> bool {
+        if depth > 3 { return false; }
+        let (_, normalized) = strip_wake_word(raw);
+        let text = normalized.trim_end_matches(['.', '!', ',', '…', ' ']);
+        if text.is_empty() || is_negation(text) || is_question(text) {
+            return false;
+        }
+        let intent = parse_command(text, phrases);
+        match &intent {
+            Intent::Clarify { .. } | Intent::CheckWeather { .. } | Intent::CheckTimeDate => return false,
+            Intent::AgentPlan { steps_hint, .. } => {
+                return (2..=12).contains(&steps_hint.len())
+                    && steps_hint.iter().all(|s| check(s, phrases, depth + 1));
+            }
+            Intent::CustomPhrase { phrase_id, mapped_command, .. } => {
+                return phrases.iter().any(|p| p.id == *phrase_id && p.enabled
+                    && normalize_mn(&p.trigger).trim_end_matches(['.', '!', ',', '…', ' ']) == text)
+                    && check(mapped_command, &[], depth + 1);
+            }
+            Intent::Dictate { .. } | Intent::OpenAndType { .. } => return true,
+            Intent::VoiceGrid { cell: Some(_) } => {
+                return ["тор ", "дэлгэцийн тор ", "grid ", "нүд ", "nud "].iter()
+                    .any(|prefix| text.strip_prefix(prefix).is_some_and(|rest| {
+                        let number = rest.strip_suffix(" дээр дар").unwrap_or(rest);
+                        number.parse::<u8>().is_ok()
+                    }));
+            }
+            Intent::VoiceGrid { cell: None } => return matches!(text, "тор" | "дэлгэцийн тор" | "grid" | "тор гарга"),
+            Intent::Calculate { .. } if text.chars().all(|c| c.is_ascii_digit() || "+-*/(). ".contains(c)) => return true,
+            _ => {}
+        }
+
+        if matches!(text, "шинэ таб" | "дараагийн таб" | "өмнөх таб" | "шинэ файл"
+            | "бүтэн дэлгэц" | "скриншот" | "дэлгэцийн зураг" | "дараагийн дуу" | "өмнөх дуу"
+            | "пауз" | "дуугүй" | "new tab" | "next tab" | "previous tab" | "select all"
+            | "alt tab" | "слайд эхлүүл" | "команд палетт" | "тооны машин нээ ээ") {
+            return true;
+        }
+        let base = [" өгөөч", " өг", " уу"].iter().find_map(|end| text.strip_suffix(end)).unwrap_or(text);
+        let last = base.split_whitespace().next_back().unwrap_or("");
+        let first = base.split_whitespace().next().unwrap_or("");
+        matches!(last,
+            "нээ" | "нэ" | "нээгээч" | "нээгээд" | "нээж" | "асаа" | "ажиллуул" | "хаа" | "унтраа"
+            | "зогсоо" | "гарга" | "шилж" | "ор" | "хар" | "харуул" | "жагсаа" | "шалга" | "унш"
+            | "нэгтгэ" | "нийлүүл" | "хай" | "хайгаад" | "хуул" | "копи" | "буулга" | "пэйст"
+            | "хэвлэ" | "принт" | "хадгал" | "шинэчлэ" | "соль" | "буцаа" | "хий" | "сонго"
+            | "байрлуул" | "жижигрүүл" | "томруул" | "хураа" | "дэлгэ" | "зэрэгцүүл" | "наа"
+            | "сэргээ" | "дар" | "бич" | "шив" | "зүс" | "тасла" | "гүйлгэ" | "скролл"
+            | "бод" | "тооц" | "чангал" | "сулла" | "багасга" | "нэм" | "бууруул" | "тоглуул"
+            | "эхлүүл" | "устга" | "илгээ" | "nee" | "haa" | "negtge" | "dar" | "guilge"
+            | "save" | "copy" | "paste" | "undo" | "redo" | "cut" | "print" | "refresh" | "reload"
+            | "mute" | "fullscreen" | "screenshot" | "open" | "close" | "minimize" | "maximize")
+            || matches!(first, "open" | "close" | "switch" | "launch" | "scroll" | "search" | "play"
+                | "merge" | "list" | "show" | "toggle" | "reopen" | "snap" | "minimize" | "maximize")
+    }
+    check(raw, phrases, 0)
+}
+
+#[test]
+fn command_only_rejects_conversation_and_unsupported_steps() {
+    for text in ["Сайн байна уу", "Цаг агаар ямар байна", "Хэдэн цаг болж байна",
+        "Би Chrome ашигладаг", "Энэ хавтас минийх", "Өчигдөр тооны машин авсан",
+        "Рэйни, надад үлгэр ярь", "битгий нээ", "Тооны машин яаж нээх вэ?",
+        "Chrome нээ дараа нь үлгэр ярь", "Хуулбар байгаа"] {
+        assert!(!desktop_command(text, &[]), "{text}");
+    }
+    for text in ["Рэйни, тооны машинаа нээ!", "toonii mashinaa nee", "Excel нэгтгэ",
+        "Chrome нээ", "дуу чангал", "тор 2 дээр дар", "хуул", "бич сайн байна"] {
+        assert!(desktop_command(text, &[]), "{text}");
+    }
+}
