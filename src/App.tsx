@@ -172,15 +172,19 @@ export const App: React.FC = () => {
     setJournal(jr);
   };
 
-  const handleRunCommand = async (cmd: string) => {
+  const runWithFeedback = async (cmd: string) => {
+    let message = "";
     try {
       const res = await bridge.runCommand(cmd);
-      setLastResult(res.message_mn);
+      message = res.message_mn;
     } catch (error) {
-      setLastResult(String(error) || null);
+      message = String(error);
     }
+    setLastResult(message || null);
     await refreshAll();
+    return message;
   };
+  const handleRunCommand = async (cmd: string) => { await runWithFeedback(cmd); };
 
   const inTauri = isTauriRuntime();
 
@@ -447,7 +451,7 @@ export const App: React.FC = () => {
 
           {activeTab === "apps" && <ToolsApps />}
 
-          {activeTab === "tools" && <ToolsWorkbench onRunCommand={handleRunCommand} />}
+          {activeTab === "tools" && <ToolsWorkbench onRunCommand={runWithFeedback} />}
 
           {activeTab === "agent" && (
             <AgentJournal

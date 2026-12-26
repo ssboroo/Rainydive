@@ -1,3 +1,5 @@
+pub mod simple;
+pub mod samples;
 pub mod agent;
 pub mod apps_catalog;
 pub mod chat;

@@ -70,6 +70,7 @@ pub struct SharedState {
     pub engine: Mutex<AgentEngine>,
     pub stop: EmergencyStop,
     pub personal: PersonalStore,
+    samples: rainydive_core::samples::Bank,
     pub secrets: SecretStore,
     pub license: LicenseManager,
     pub models: ModelManager,
@@ -123,6 +124,7 @@ impl SharedState {
         Self {
             engine: Mutex::new(engine),
             stop,
+            samples: rainydive_core::samples::Bank::new(data_dir.join("samples-v1")),
             personal,
             secrets,
             license,
@@ -202,6 +204,30 @@ fn focus_window_in_mode(app: &AppHandle, mode: &str) {
 
 
 #[tauri::command]
+async fn sample_bank(
+    action: String,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<(rainydive_core::samples::Info, Option<String>), String> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut exported = None;
+        match action.as_str() {
+            "info" => {}
+            "enable" => state.samples.configure(true, false)?,
+            "disable" => state.samples.configure(false, false)?,
+            "clear" => state.samples.configure(false, true)?,
+            "export" => {
+                let path = resolve_user_home().join("Downloads");
+                if !path.is_dir() { return Err("Downloads хавтас олдсонгүй.".to_owned()); }
+                exported = Some(state.samples.export(&path)?);
+            }
+            _ => return Err("Дэмжээгүй үйлдэл.".into()),
+        }
+        Ok((state.samples.info()?, exported))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn get_apps_catalog() -> Vec<CatalogAppDto> {
     catalog_dtos()
 }
@@ -257,13 +283,16 @@ fn execute_command(
         engine.submit_command(command, &settings.mode, &phrases)
     };
 
-    if result.executed_offline && result.pending_approval.is_none() {
+    let mut action_error = None;
+    if result.executed_offline && result.pending_approval.is_none()
+        && result.journal_entry.outcome != "cancelled" && result.journal_entry.outcome != "clarify" {
         let token = state.stop.token();
         let dry_run = state.engine.lock().unwrap().config().dry_run;
         match &result.intent {
             Intent::OpenApp { app: target } => {
-                if let Ok(outcome) = launch_app(target, dry_run, &token) {
-                    result.message_mn = outcome.detail_mn;
+                match launch_app(target, dry_run, &token) {
+                    Ok(outcome) => result.message_mn = outcome.detail_mn,
+                    Err(e) => action_error = Some(e.to_string()),
                 }
             }
             Intent::OpenCatalogApp { app_id, name } => {
@@ -611,7 +640,7 @@ fn execute_command(
                 };
                 match volume_with_dry_run(volume, dry_run, &token) {
                     Ok(msg) => result.message_mn = msg,
-                    Err(err) => result.message_mn = err,
+                    Err(err) => action_error = Some(err),
                 }
             }
             Intent::VoiceGrid { cell: Some(c) } => {
@@ -625,6 +654,9 @@ fn execute_command(
         }
     }
 
+    if matches!(result.intent, Intent::OpenApp { .. } | Intent::Volume { .. }) {
+        state.engine.lock().unwrap().record_desktop_result(&mut result, action_error);
+    }
     emit_journal(app, &result.journal_entry);
     emit_state(app, state);
     Ok(result)
@@ -740,6 +772,7 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     }
     emit_voice_state(app, "transcribing");
 
+    let generation = state.samples.generation();
     let settings = state.personal.load_settings();
     let token = state.stop.token();
     let wav_bytes = encode_wav_16k_mono(&pcm);
@@ -873,6 +906,12 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     match execute_command(&command, app, state) {
         Ok(result) => {
             set_audio_status(app, state, &result.message_mn);
+            if result.executed_offline && result.pending_approval.is_none()
+                && result.journal_entry.outcome == "completed" && !result.journal_entry.dry_run
+                && !token.is_cancelled() && state.voice_epoch.load(Ordering::SeqCst) == epoch
+                && !gated.wake_word_matched {
+                state.samples.offer(generation, &command, &result.intent, pcm);
+            }
             if settings.tts_enabled && !token.is_cancelled() && result.executed_offline
                 && state.voice_epoch.load(Ordering::SeqCst) == epoch {
                 emit_voice_state(app, "speaking");
@@ -2442,6 +2481,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sample_bank,
             get_app_state,
             get_apps_catalog,
             open_catalog_app,

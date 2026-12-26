@@ -246,6 +246,22 @@ impl AgentEngine {
         self.config.step_budget = budget.max(1);
     }
 
+    pub fn record_desktop_result(&mut self, result: &mut RouteResult, error: Option<String>) {
+        if let Some(reason) = error {
+            result.executed_offline = false;
+            result.state = AgentState::Failed;
+            if self.journal.last().is_some_and(|j| j.id == result.journal_entry.id) {
+                self.state = AgentState::Failed;
+            }
+            result.message_mn = format!("Үйлдэл амжилтгүй. {reason}");
+            result.journal_entry.outcome = "failed".into();
+        }
+        result.journal_entry.summary_mn.clone_from(&result.message_mn);
+        if let Some(entry) = self.journal.iter_mut().find(|j| j.id == result.journal_entry.id) {
+            *entry = result.journal_entry.clone();
+        }
+    }
+
     pub fn journal(&self) -> &[JournalEntry] {
         &self.journal
     }
@@ -690,5 +706,3 @@ mod tests {
         assert!(clean.contains("[filtered]"));
     }
 }
-
-

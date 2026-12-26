@@ -348,6 +348,10 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         }
     }
 
+    if let Some(task) = crate::simple::lookup(&key) {
+        return task.intent();
+    }
+
     if let Some(summary) = detect_risky_action(&cleaned) {
         return Intent::RiskySystemAction {
             action_summary: summary.to_string(),
@@ -1646,6 +1650,7 @@ pub fn desktop_command(raw: &str, phrases: &[CustomPhrase]) -> bool {
             _ => {}
         }
 
+        if crate::simple::lookup(text).is_some() { return true; }
         if matches!(text, "шинэ таб" | "дараагийн таб" | "өмнөх таб" | "шинэ файл"
             | "бүтэн дэлгэц" | "скриншот" | "дэлгэцийн зураг" | "дараагийн дуу" | "өмнөх дуу"
             | "пауз" | "дуугүй" | "new tab" | "next tab" | "previous tab" | "select all"

@@ -1,3 +1,4 @@
+import { SampleBank } from "../components/SampleBank";
 import React, { useEffect, useState } from "react";
 import { AudioWaveform, CheckCircle2, Lock, Mic, Plus, RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
 import { buildCorrection } from "../lib/correction";
@@ -117,6 +118,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
+      <SampleBank />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Custom Phrases CRUD */}
         <div className="lg:col-span-7 studio-surface rounded-2xl p-5 space-y-4">
