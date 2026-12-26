@@ -9,7 +9,8 @@ use rainydive_core::{
     ModelManager, OperatingMode, PendingApproval, PersonalStore, RouteResult, SafetyConfig,
     AppTarget, CancelToken, GoalRunResult, VolumeCommand, GoalTaskState, ObservationContext, ObservedElement, StepPhase,
     LicenseManager, LicenseStatusDto, SecretStore, VoiceProfile, OfflineSpeechRunner, OfflineSpeechModel, encode_wav_16k_mono, SpeechEngineStatus,
-    detect_engine_status, transcribe_wav_cloud, CloudSttProvider, FAST_MODEL_ID,
+    detect_engine_status, transcribe_wav_cloud, CloudSttProvider,
+    resolve_offline_engine_choice, OfflineEngineChoice, MOONSHINE_MODEL_ID,
     authorize_or_pair, get_updates, send_message, telegram_help_text, verify_bot_token,
     AuthDecision, TelegramStatus,
     generate_brain_reply, list_ollama_models, AiBrainConfig, AiBrainMode, AiBrainStatus,
@@ -32,6 +33,8 @@ use rainydive_windows::{
     window::{apply_window_command, snap_foreground_window, SnapSide},
     sonur_tts::{default_tts_dir, download_sonur_voice_pack, get_sonur_status, SonurStatus as RainyVoiceStatus},
     tts::{TtsConfig, TtsSpeaker},
+    moonshine::transcribe_moonshine_pcm,
+    ort_runtime::onnxruntime_available,
 };
 use std::sync::mpsc;
 use serde::{Deserialize, Serialize};
@@ -681,15 +684,30 @@ fn set_audio_status(app: &AppHandle, state: &SharedState, message: &str) {
     emit_state(app, state);
 }
 
-/// Resolve the installed GGML model file for the offline whisper.cpp engine.
-/// Whisper (default) prefers the custom rainy-mn.bin, then ggml-small.bin, then ggml-tiny.bin.
-/// The experimental Moonshine choice maps to the fast ggml-tiny.bin when installed.
-fn resolve_model_filename(models: &ModelManager, model: &OfflineSpeechModel) -> Option<String> {
-    let preferred = match model {
-        OfflineSpeechModel::MoonshineMnExperimental => Some(FAST_MODEL_ID),
-        OfflineSpeechModel::WhisperMn => None,
+fn moonshine_status(models: &ModelManager) -> SpeechEngineStatus {
+    let pack = models.moonshine_pack_dir();
+    let runtime = onnxruntime_available();
+    let model_ready = pack.is_some();
+    let ready = runtime && model_ready;
+    let hint_mn = match (runtime, model_ready) {
+        (true, true) => "Офлайн Moonshine MN бэлэн · enc.int8.onnx".to_string(),
+        (false, true) => "ONNX Runtime (onnxruntime.dll) олдсонгүй · Moonshine ажиллахгүй".to_string(),
+        (true, false) => {
+            "Moonshine MN загвар дутуу байна (enc.int8.onnx, dec.int8.onnx, mn_bpe.model)".to_string()
+        }
+        (false, false) => {
+            "ONNX Runtime олдсонгүй · Moonshine MN загвар татагдаагүй байна".to_string()
+        }
     };
-    models.resolve_active_model(preferred).map(|m| m.filename)
+    SpeechEngineStatus {
+        ready,
+        binary_path: pack.as_ref().map(|p| p.display().to_string()),
+        binary_kind: if runtime { "onnxruntime".into() } else { "missing".into() },
+        model_ready,
+        active_model_id: MOONSHINE_MODEL_ID.to_string(),
+        active_model_path: pack.map(|p| p.display().to_string()),
+        hint_mn,
+    }
 }
 
 /// Start the background worker that turns completed VAD speech segments into commands.
@@ -766,54 +784,60 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     let (raw_text, source) = if let Some(text) = cloud_raw_text {
         (text, "cloud".to_string())
     } else {
-        let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
-        let resolved = resolve_model_filename(&state.models, &settings.offline_speech_model);
-        let model_installed = resolved.is_some();
-        let filename = resolved.unwrap_or_else(|| "ggml-whisper-small-mn-q5_0.bin".to_string());
+        match resolve_offline_engine_choice(&state.models, &settings.offline_speech_model) {
+            OfflineEngineChoice::Moonshine { pack_dir } => {
+                match transcribe_moonshine_pcm(&pcm, &pack_dir) {
+                    Ok(text) => (text, "offline-moonshine".to_string()),
+                    Err(err) => {
+                        set_audio_status(app, state, &format!("Moonshine MN амжилтгүй: {err}"));
+                        finish_voice_turn(app, state);
+                        return;
+                    }
+                }
+            }
+            OfflineEngineChoice::Whisper { model } => {
+                if settings.offline_speech_model == OfflineSpeechModel::MoonshineMnExperimental {
+                    set_audio_status(app, state, "Moonshine MN бэлэн биш тул Whisper руу шилжлээ.");
+                }
+                let runner = OfflineSpeechRunner::discover(state.models.models_dir().to_path_buf());
+                if !runner.sidecar_available() {
+                    set_audio_status(
+                        app,
+                        state,
+                        "Офлайн яриа танигч (rainydive-speech) суугаагүй байна. Текстээр команд өгөх боломжтой.",
+                    );
+                    finish_voice_turn(app, state);
+                    return;
+                }
 
-        if !runner.sidecar_available() {
-            set_audio_status(
-                app,
-                state,
-                "Офлайн яриа танигч (rainydive-speech) суугаагүй байна. Текстээр команд өгөх боломжтой.",
-            );
-            finish_voice_turn(app, state);
-            return;
-        }
-        if !model_installed {
-            set_audio_status(
-                app,
-                state,
-                &format!(
-                    "Офлайн монгол загвар ({}) суугаагүй байна. Тохиргооноос 1 товшилтоор татна уу.",
-                    filename
-                ),
-            );
-            finish_voice_turn(app, state);
-            return;
-        }
+                let wav_path = std::env::temp_dir().join(format!(
+                    "rainydive-voice-{}-{}.wav",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                ));
+                if fs::write(&wav_path, &wav_bytes).is_err() {
+                    set_audio_status(app, state, "Ярианы түр файлыг бичиж чадсангүй.");
+                    finish_voice_turn(app, state);
+                    return;
+                }
 
-        let wav_path = std::env::temp_dir().join(format!(
-            "rainydive-voice-{}-{}.wav",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0)
-        ));
-        if fs::write(&wav_path, &wav_bytes).is_err() {
-            set_audio_status(app, state, "Ярианы түр файлыг бичиж чадсангүй.");
-            finish_voice_turn(app, state);
-            return;
-        }
+                let transcript = runner.transcribe_wav(&wav_path, &model.filename, false, &token);
+                let _ = fs::remove_file(&wav_path);
 
-        let transcript = runner.transcribe_wav(&wav_path, &filename, false, &token);
-        let _ = fs::remove_file(&wav_path);
-
-        match transcript {
-            Ok(t) => (t.raw_text, "offline".to_string()),
-            Err(err) => {
-                set_audio_status(app, state, &err.to_string());
+                match transcript {
+                    Ok(t) => (t.raw_text, "offline".to_string()),
+                    Err(err) => {
+                        set_audio_status(app, state, &err.to_string());
+                        finish_voice_turn(app, state);
+                        return;
+                    }
+                }
+            }
+            OfflineEngineChoice::Unavailable { reason_mn } => {
+                set_audio_status(app, state, &reason_mn);
                 finish_voice_turn(app, state);
                 return;
             }
@@ -1596,19 +1620,34 @@ fn download_model(
 
     let token = state.stop.token();
     let app_clone = app.clone();
-    state
-        .models
-        .install_model_from_url(
-            &model.id,
-            &model.filename,
-            &model.download_url,
-            &model.expected_sha256,
-            &token,
-            move |progress| {
+    if model.id == MOONSHINE_MODEL_ID {
+        state
+            .models
+            .install_moonshine_tokenizer(&token, move |progress| {
                 let _ = app_clone.emit("rainydive://model-progress", progress);
-            },
-        )
-        .map_err(|e| e.to_string())?;
+            })
+            .map_err(|e| e.to_string())?;
+        if state.models.moonshine_pack_dir().is_none() {
+            return Err(
+                "Tokenizer татагдлаа. Moonshine encoder/decoder ONNX файлуудыг scripts/export-moonshine-mn-onnx.py-ээр үүсгээд models/moonshine-mn хавтас руу хуулна уу."
+                    .to_string(),
+            );
+        }
+    } else {
+        state
+            .models
+            .install_model_from_url(
+                &model.id,
+                &model.filename,
+                &model.download_url,
+                &model.expected_sha256,
+                &token,
+                move |progress| {
+                    let _ = app_clone.emit("rainydive://model-progress", progress);
+                },
+            )
+            .map_err(|e| e.to_string())?;
+    }
 
     state
         .models
@@ -1627,11 +1666,37 @@ struct SpeechEngineTest {
 
 #[tauri::command]
 fn get_speech_engine_status(state: State<'_, Arc<SharedState>>) -> SpeechEngineStatus {
+    let settings = state.personal.load_settings();
+    if settings.offline_speech_model == OfflineSpeechModel::MoonshineMnExperimental
+        && state.models.moonshine_pack_dir().is_some()
+    {
+        return moonshine_status(&state.models);
+    }
     detect_engine_status(&state.models, None)
 }
 
 #[tauri::command]
 fn test_speech_engine(state: State<'_, Arc<SharedState>>) -> SpeechEngineTest {
+    let settings = state.personal.load_settings();
+    if settings.offline_speech_model == OfflineSpeechModel::MoonshineMnExperimental
+        && state.models.moonshine_pack_dir().is_some()
+    {
+        let status = moonshine_status(&state.models);
+        let pack = state.models.moonshine_pack_dir();
+        let probe_ok = pack
+            .as_ref()
+            .map(|p| rainydive_windows::moonshine::moonshine_runtime_ready(p).is_ok())
+            .unwrap_or(false);
+        return SpeechEngineTest {
+            message_mn: if probe_ok {
+                status.hint_mn.clone()
+            } else {
+                format!("{} · хөдөлгүүр ачаалж чадсангүй", status.hint_mn)
+            },
+            status,
+            probe_ok,
+        };
+    }
     let status = detect_engine_status(&state.models, None);
     if status.binary_path.is_none() {
         return SpeechEngineTest {

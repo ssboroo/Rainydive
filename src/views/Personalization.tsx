@@ -254,9 +254,9 @@ export const Personalization: React.FC<PersonalizationProps> = ({
                   : "bg-[#F5F7FA]/80 border-[#111827]/[0.06] hover:border-[#111827]/15"
               }`}
             >
-              <div className="text-xs font-semibold text-[#111827]">Whisper Large-v3 Turbo MN (Үндсэн · Зөвлөмж)</div>
+              <div className="text-xs font-semibold text-[#111827]">Whisper Монгол · Тусгай сургалттай (Үндсэн · Зөвлөмж)</div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Монгол кирилл яриа болон командыг хамгийн өндөр нарийвчлалтай танина.
+                Blgn94/whisper-small-mn-v3 · суулгагчтай хамт бэлэн. Монгол кирилл яриа болон командыг өндөр нарийвчлалтай танина.
               </div>
             </button>
 
@@ -275,13 +275,13 @@ export const Personalization: React.FC<PersonalizationProps> = ({
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#111827]">Whisper Tiny · Хурдан</span>
+                <span className="text-xs font-semibold text-[#111827]">Moonshine MN · ONNX</span>
                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700">
-                  Хөнгөн
+                  Сонголт
                 </span>
               </div>
               <div className="text-[11px] text-[#8E8E93] mt-0.5">
-                Сул компьютер дээр хурдан ажиллана, нарийвчлал бага зэрэг буурна.
+                orgilj/moonshine-mn · int8 ONNX · whisper.cpp биш. Загвар дутуу бол Whisper руу автоматаар шилжинэ.
               </div>
             </button>
           </div>

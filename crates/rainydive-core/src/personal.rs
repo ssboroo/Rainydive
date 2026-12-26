@@ -27,7 +27,7 @@ pub enum OperatingMode {
 #[serde(rename_all = "snake_case")]
 pub enum OfflineSpeechModel {
     WhisperMn,
-    /// Experimental: Moonshine currently disables streaming live mode until MN weights stabilize.
+    /// Optional offline Moonshine MN ONNX engine (`orgilj/moonshine-mn`).
     MoonshineMnExperimental,
 }
 

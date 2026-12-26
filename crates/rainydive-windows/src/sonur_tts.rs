@@ -10,10 +10,8 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use rainydive_core::CancelToken;
@@ -156,51 +154,7 @@ pub fn bundled_tts_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Discover the ONNX Runtime shared library (`onnxruntime.dll` on Windows, `libonnxruntime.so` on Linux).
-pub fn discover_onnxruntime_lib() -> Option<PathBuf> {
-    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
-        let p = PathBuf::from(env_path.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    #[cfg(windows)]
-    let names = ["onnxruntime.dll"];
-    #[cfg(not(windows))]
-    let names = ["libonnxruntime.so", "libonnxruntime.so.1"];
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for dir in [exe_dir.to_path_buf(), exe_dir.join("bin"), exe_dir.join("resources").join("bin")] {
-                for n in &names {
-                    let p = dir.join(n);
-                    if p.is_file() {
-                        return Some(p);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
-
-fn ensure_ort_env() -> Result<&'static Environment, String> {
-    let res = ORT_ENV.get_or_init(|| {
-        let lib = discover_onnxruntime_lib()
-            .ok_or_else(|| "ONNX Runtime (onnxruntime.dll) олдсонгүй".to_string())?;
-        let env = ort::init_from(lib.to_string_lossy().as_ref())
-            .map_err(|e| format!("ONNX Runtime номын сан ачаалж чадсангүй: {e}"))?
-            .build()
-            .map_err(|e| format!("ONNX Runtime эхлүүлж чадсангүй: {e}"))?;
-        Ok(env)
-    });
-    match res {
-        Ok(env) => Ok(env),
-        Err(err) => Err(err.clone()),
-    }
-}
+pub use crate::ort_runtime::{discover_onnxruntime_lib, ensure_ort_env};
 
 fn find_file_in_dirs(filename: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     for d in dirs {
