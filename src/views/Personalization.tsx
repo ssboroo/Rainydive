@@ -1,3 +1,4 @@
+import { OwnerVoice } from "../components/OwnerVoice";
 import { SampleBank } from "../components/SampleBank";
 import React, { useEffect, useState } from "react";
 import { AudioWaveform, CheckCircle2, Lock, Mic, Plus, RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
@@ -118,6 +119,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-4">
+      <OwnerVoice listening={state.listening} />
       <SampleBank />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Custom Phrases CRUD */}
@@ -209,7 +211,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <AudioWaveform className="w-4 h-4 text-[#1764FF]" />
-                <h2 className="text-sm font-semibold text-[#111827]">Миний хоолой</h2>
+                <h2 className="text-sm font-semibold text-[#111827]">Микрофоны мэдрэмж</h2>
               </div>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 text-[10.5px] font-medium">
                 <Lock className="w-3 h-3" />
@@ -218,7 +220,7 @@ export const Personalization: React.FC<PersonalizationProps> = ({
             </div>
 
             <p className="text-[11.5px] text-[#8E8E93] leading-relaxed">
-              Сонсох горимыг унтраагаад 3 удаа ярьж микрофоны мэдрэмжийг тохируулна. Дууны түвшний хэмжилтийг хадгална. Хүнийг хоолойгоор нь ялгахгүй.
+              Сонсох горимыг унтраагаад 3 удаа ярьж микрофоны мэдрэмжийг тохируулна. Дууны түвшний хэмжилтийг хадгална. Эзний шүүлтүүрийг дээр тусад нь тохируулна.
             </p>
 
             {/* Owner name input + Save */}

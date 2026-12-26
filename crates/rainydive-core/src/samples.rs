@@ -58,7 +58,7 @@ fn crop(pcm: &[f32]) -> Option<&[f32]> {
         || pcm.iter().filter(|x| x.abs() >= 0.995).count() > pcm.len() / 100 {
         return None;
     }
-    let power: Vec<f32> = pcm.chunks_exact(320)
+    let power: Vec<f32> = pcm.as_chunks::<320>().0.iter()
         .map(|w| w.iter().map(|v| v*v).sum::<f32>() / 320.0).collect();
     let peak = power.iter().copied().fold(0.0, f32::max);
     if peak < 0.0004 { return None; }

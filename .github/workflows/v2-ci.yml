@@ -123,3 +123,11 @@ jobs:
           name: Rainydive-MN-Windows-RC
           path: target/release/bundle/nsis/
           retention-days: 14
+      - name: Check bundled speech against synthetic Mongolian commands
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path "src-tauri/sidecar-bundle").Path
+          $env:ORT_DYLIB_PATH = "$root/bin/onnxruntime.dll"
+          $env:RAINYDIVE_SPEECH_BIN = "$root/bin/rainydive-speech.exe"
+          $env:RAINYDIVE_TEST_BUNDLE = $root
+          cargo test --release --locked -p rainydive-windows --test production_voice -- --nocapture

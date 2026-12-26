@@ -140,6 +140,7 @@ export const App: React.FC = () => {
   // Sync native Tauri window size whenever windowMode changes
   useEffect(() => {
     void bridge.setWindowMode(windowMode);
+    if (windowMode === "settings") void bridge.getPhrases().then(setPhrases);
   }, [windowMode]);
 
   // Esc collapses expanded Settings back to the compact card

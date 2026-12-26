@@ -71,6 +71,7 @@ pub struct SharedState {
     pub stop: EmergencyStop,
     pub personal: PersonalStore,
     samples: rainydive_core::samples::Bank,
+    repetitions: Mutex<rainydive_core::simple::Repetition>,
     pub secrets: SecretStore,
     pub license: LicenseManager,
     pub models: ModelManager,
@@ -124,6 +125,7 @@ impl SharedState {
         Self {
             engine: Mutex::new(engine),
             stop,
+            repetitions: Mutex::default(),
             samples: rainydive_core::samples::Bank::new(data_dir.join("samples-v1")),
             personal,
             secrets,
@@ -800,6 +802,22 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     }
     emit_voice_state(app, "transcribing");
 
+    let owner_verified = match rainydive_windows::owner::accept(state.personal.root(), &pcm) {
+        Ok(None) => false,
+        Ok(Some(true)) => true,
+        Ok(Some(false)) => {
+            finish_voice_turn(app, state);
+            return;
+        }
+        Err(e) => {
+            set_audio_status(app, state, &e);
+            finish_voice_turn(app, state);
+            return;
+        }
+    };
+    if state.voice_epoch.load(Ordering::SeqCst) != epoch || state.stop.is_stopped() {
+        return;
+    }
     let generation = state.samples.generation();
     let settings = state.personal.load_settings();
     let token = state.stop.token();
@@ -934,6 +952,17 @@ fn process_speech_segment(app: &AppHandle, state: &Arc<SharedState>, pcm: Vec<f3
     match execute_command(&command, app, state) {
         Ok(result) => {
             set_audio_status(app, state, &result.message_mn);
+            if owner_verified && result.executed_offline && result.pending_approval.is_none()
+                && result.journal_entry.outcome == "completed" && !result.journal_entry.dry_run
+                && !token.is_cancelled() && state.voice_epoch.load(Ordering::SeqCst) == epoch {
+                let learned = state.repetitions.lock().unwrap().observe(&command, &resolved, &result.intent);
+                if let Some(p) = learned {
+                    let existing = state.personal.load_phrases();
+                    if existing.len() < 256 && !existing.iter().any(|e| e.trigger == p.trigger) {
+                        let _ = state.personal.upsert_phrase(p);
+                    }
+                }
+            }
             if result.executed_offline && result.pending_approval.is_none()
                 && result.journal_entry.outcome == "completed" && !result.journal_entry.dry_run
                 && !token.is_cancelled() && state.voice_epoch.load(Ordering::SeqCst) == epoch
@@ -1848,6 +1877,54 @@ fn save_voice_profile(
 }
 
 #[tauri::command]
+async fn owner_voice(action: String, state: State<'_, Arc<SharedState>>) -> Result<(bool, usize), String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        use rainydive_windows::owner;
+        let root = st.personal.root();
+        if action == "info" { return owner::status(root); }
+        if st.calibrating.swap(true, Ordering::SeqCst) {
+            return Err("Өмнөх үйлдэл дуусаагүй байна.".into());
+        }
+        let change = || -> Result<(), String> {
+            if *st.listening.lock().unwrap() {
+                return Err("Эхлээд микрофон сонсох горимыг түр унтраана уу.".into());
+            }
+            if action == "erase" {
+                owner::erase(root)?;
+                *st.repetitions.lock().unwrap() = Default::default();
+                let mut phrases = st.personal.load_phrases();
+                phrases.retain(|p| !p.id.starts_with("heard-local-"));
+                return st.personal.save_phrases(&phrases).map_err(|e| e.to_string());
+            }
+            if st.stop.is_stopped() { return Err("Яаралтай зогсолт идэвхтэй.".into()); }
+            if action == "download" { return owner::download(root, &st.stop.token()); }
+            if action != "enroll" { return Err("Үйлдэл олдсонгүй.".into()); }
+            let epoch = st.voice_epoch.load(Ordering::SeqCst);
+            let device = st.selected_audio_device.lock().unwrap().clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            let vad = VadConfig { speech_threshold_rms: 0.008, silence_hangover_ms: 650 };
+            let mic = AudioCaptureHandle::start(device.as_deref(), vad, |_| {},
+                move |pcm| { let _ = tx.try_send(pcm); }).map_err(|e| e.to_string())?;
+            for _ in 0..160 {
+                if st.stop.is_stopped() || st.voice_epoch.load(Ordering::SeqCst) != epoch {
+                    return Err("Дээж авахыг цуцаллаа.".into());
+                }
+                if let Ok(pcm) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    drop(mic);
+                    return owner::enroll(root, &pcm);
+                }
+            }
+            Err("Яриа сонсогдсонгүй. Өгүүлбэрээ хэлсний дараа түр завсарлана уу.".into())
+        };
+        let result = change();
+        st.calibrating.store(false, Ordering::SeqCst);
+        result?;
+        owner::status(root)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn enroll_voice_sample(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
@@ -2510,6 +2587,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             sample_bank,
+            owner_voice,
             get_app_state,
             get_apps_catalog,
             open_catalog_app,

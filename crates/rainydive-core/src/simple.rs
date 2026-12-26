@@ -72,3 +72,48 @@ fn all_starter_phrases_reach_the_expected_action() {
         }
     }
 }
+
+// Learn only a repeated, short variant of an already supported action.
+// Votes are session-local. A user edit always takes priority over this cache.
+#[derive(Default)]
+pub struct Repetition {
+    votes: std::collections::BTreeMap<String, (String, u8)>,
+}
+
+impl Repetition {
+    pub fn observe(&mut self, heard: &str, resolved: &str, actual: &Intent) -> Option<crate::CustomPhrase> {
+        let key = crate::intent::normalize_mn(heard);
+        let key = key.trim_end_matches(['.', '!', ',', '…', ' ']);
+        if key == resolved || key.len() > 96 || key.split_whitespace().count() > 5
+            || !key.chars().all(|c| c.is_alphabetic() || c == ' ') {
+            return None;
+        }
+        let task = lookup(resolved)?;
+        if &task.intent() != actual || crate::intent::resolve_desktop(key, &[])?.as_str() != resolved {
+            return None;
+        }
+        if self.votes.len() >= 64 && !self.votes.contains_key(key) { self.votes.clear(); }
+        let vote = self.votes.entry(key.into()).or_insert((resolved.into(), 0));
+        if vote.0 != resolved { *vote = (resolved.into(), 0); }
+        vote.1 = vote.1.saturating_add(1);
+        if vote.1 != 3 { return None; }
+        Some(crate::CustomPhrase {
+            id: format!("heard-local-{}", uuid::Uuid::new_v4()),
+            name: "Эзний давтагдсан команд".into(),
+            trigger: key.into(), action_command: resolved.into(), enabled: true,
+        })
+    }
+}
+
+#[test]
+fn learn_only_repeated_desktop_variants() {
+    let mut counts = Repetition::default();
+    let target = TASKS[0].intent();
+    for _ in 0..2 {
+        assert!(counts.observe("тони машин нэ", "тооны машин нээ", &target).is_none());
+    }
+    assert!(counts.observe("тони машин нэ", "тооны машин нээ", &target).is_some());
+    for _ in 0..5 {
+        assert!(counts.observe("миний нэр", "тооны машин нээ", &target).is_none());
+    }
+}
