@@ -314,7 +314,8 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
                 app: AppTarget::Calculator,
             };
         }
-        "window-оо багасга"
+        "tsonhoo bagasga"
+        | "window-оо багасга"
         | "цонхоо багасгаж өгөөч"
         | "цонхыг багасга"
         | "цонхо багасага"
@@ -331,7 +332,8 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
                 command: WindowCommand::Minimize,
             };
         }
-        "цонхоо томосго"
+        "tsonhoo tomosgo"
+        | "цонхоо томосго"
         | "цонхо томосго"
         | "цонхыг томосгож өг"
         | "за цонхоо томосгочих"
