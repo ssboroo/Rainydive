@@ -305,6 +305,60 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
         };
     }
 
+    // Reviewed Rainy LLM variants. Match whole requests only, after safety and dictation.
+    // "калькулятор" contains "тор", which would otherwise trigger the voice grid.
+    match cleaned.as_str() {
+        "калькулятор нээ" | "калькулятор ажиллуул" | "калькулятор асаа"
+        | "ээ калькулятор нээ" | "калькулятор асаачих" | "toonii mashin nee" => {
+            return Intent::OpenApp {
+                app: AppTarget::Calculator,
+            };
+        }
+        "tsonhoo bagasga"
+        | "window-оо багасга"
+        | "цонхоо багасгаж өгөөч"
+        | "цонхыг багасга"
+        | "цонхо багасага"
+        | "цонхоо багасгаарай"
+        | "цонхоо багасга дээ"
+        | "цонхоо багасга багасга"
+        | "цонх багасгаад өг"
+        | "цонхоо багасга"
+        | "за цонхоо багасгачих"
+        | "цонхоо багасгаач"
+        | "ээ цонхоо багасга"
+        | "одоогийн цонхыг багасга" => {
+            return Intent::Window {
+                command: WindowCommand::Minimize,
+            };
+        }
+        "tsonhoo tomosgo"
+        | "цонхоо томосго"
+        | "цонхо томосго"
+        | "цонхыг томосгож өг"
+        | "за цонхоо томосгочих"
+        | "window-оо томосго"
+        | "цонхоо томосгооч"
+        | "цонхыг томосгоорой"
+        | "цонхоо томосгочих"
+        | "энэ цонхыг томосго"
+        | "ээ цонхоо томосго" => {
+            return Intent::Window {
+                command: WindowCommand::Maximize,
+            };
+        }
+        "ээ цонхоо хэвийн болго"
+        | "цонхоо өмнөх хэмжээнд нь оруул"
+        | "цонхны хэмжээг хэвийн болго"
+        | "цонхоо хэвийн хэмжээнд оруул"
+        | "за цонхоо өмнөх хэмжээнд нь оруул" => {
+            return Intent::Window {
+                command: WindowCommand::Restore,
+            };
+        }
+        _ => {}
+    }
+
     if contains_any(&cleaned, &["тор", "дэлгэцийн тор", "grid", "нүд", "nud"]) {
         return Intent::VoiceGrid {
             cell: parse_grid_number(&cleaned),
@@ -406,6 +460,29 @@ pub fn parse_command(raw: &str, custom_phrases: &[CustomPhrase]) -> Intent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewed_mongolian_commands_preserve_guards() {
+        for raw in ["Рэйни, калькулятор нээ", "toonii mashin nee"] {
+            assert!(matches!(
+                parse_command(raw, &[]),
+                Intent::OpenApp { app: AppTarget::Calculator }
+            ));
+        }
+        for (raw, command) in [
+            ("цонхоо багасгаж өгөөч", WindowCommand::Minimize),
+            ("tsonhoo bagasga", WindowCommand::Minimize),
+            ("за цонхоо томосгочих", WindowCommand::Maximize),
+            ("цонхны хэмжээг хэвийн болго", WindowCommand::Restore),
+        ] {
+            assert_eq!(parse_command(raw, &[]), Intent::Window { command });
+        }
+        for raw in ["цонхоо битгий багасга", "цонхоо томосго?", "калькулятор бүү нээ"] {
+            assert!(matches!(parse_command(raw, &[]), Intent::Clarify { .. }));
+        }
+        assert!(matches!(parse_command("тор 5", &[]), Intent::VoiceGrid { .. }));
+        assert!(matches!(parse_command("бич цонхоо багасга", &[]), Intent::Dictate { .. }));
+    }
 
     #[test]
     fn parses_mongolian_cyrillic_and_latin_apps() {
